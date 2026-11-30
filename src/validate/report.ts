@@ -28,7 +28,7 @@ export const VALIDATED_FILES = [
   "calendar_dates.txt",
 ] as const;
 
-const unexpected = (detail: string) => new Error(`Unexpected DuckDB output from gtfs_validate: ${detail}`);
+const unexpected = (detail: string, source = "gtfs_validate") => new Error(`Unexpected DuckDB output from ${source}: ${detail}`);
 
 // The JSON arrays DuckDB's -json mode printed, one per statement, skipping any other line (DuckDB 2.0
 // can print WARNING lines on stdout). Each array starts on a line of its own and DuckDB prints one row
@@ -92,6 +92,25 @@ export const parseValidationOutput = (stdout: string): ValidationResult => {
     }
   }
   return result;
+};
+
+// One row of gtfs_validate_sql: a statement PRAGMA gtfs_validate would run, and its place in the run.
+export type Statement = { step: number; sql: string };
+
+// The statements gtfs_validate_sql returned (DuckDB's -json output), in step order.
+export const parseStatements = (stdout: string): Statement[] => {
+  const statements: Statement[] = [];
+  for (const rows of jsonArrays(stdout)) {
+    for (const row of rows) {
+      const step = isRecord(row) ? Number(row.step) : NaN;
+      if (!isRecord(row) || typeof row.sql !== "string" || !Number.isFinite(step)) {
+        throw unexpected("a row without step and sql", "gtfs_validate_sql");
+      }
+      statements.push({ step, sql: row.sql });
+    }
+  }
+  if (statements.length === 0) throw unexpected("no statements", "gtfs_validate_sql");
+  return statements.sort((a, b) => a.step - b.step);
 };
 
 export type Counts = { errors: number; warnings: number; infos: number };

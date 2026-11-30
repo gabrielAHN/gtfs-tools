@@ -1,9 +1,9 @@
 import * as fsPromises from "node:fs/promises";
-import { mkdtemp, readdir, rm, stat, symlink } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Args } from "../args.js";
-import { buildDuckDbSessionSql } from "../duckdb/config.js";
+import { buildDuckDbSessionSql, duckDbMemoryLimit, duckDbThreads } from "../duckdb/config.js";
 import { defaultExtensionStartup, runDuckDb } from "../duckdb/runner.js";
 import { EntryTooLargeError, extractZipEntry, listZipEntries, validateFeed } from "../feed/zip.js";
 import { safeTerminalText } from "../output/safe-text.js";
@@ -12,8 +12,8 @@ import type { RemoteFeedSource, SignalCleanup } from "../remote/download.js";
 import { parseFeedSource, redactSource, sourceLabel } from "../remote/source.js";
 import type { FeedSource } from "../remote/source.js";
 import { downloadsDir } from "../session/metadata.js";
-import { VALIDATED_FILES, buildReport, parseValidationOutput, renderCsv, renderTable } from "./report.js";
-import type { Severity, SummaryRow, ValidationResult } from "./report.js";
+import { VALIDATED_FILES, buildReport, parseStatements, parseValidationOutput, renderCsv, renderTable } from "./report.js";
+import type { Severity, Statement, SummaryRow, ValidationResult } from "./report.js";
 import { VALIDATE_USAGE } from "./usage.js";
 
 // Exit codes: no ERROR notice, at least one ERROR notice, validation could not run.
@@ -74,38 +74,79 @@ const isCalendarDate = (value: string) => {
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-// What DuckDB says when the loaded gtfs extension predates gtfs_validate (1.0.x).
-const MISSING_PRAGMA = /Pragma Function with name gtfs_validate does not exist/;
+// What DuckDB says when the loaded gtfs extension predates gtfs_validate_sql: 1.0.x has neither it nor
+// PRAGMA gtfs_validate.
+const MISSING_FUNCTION = /(?:Table|Pragma) Function with name gtfs_validate(?:_sql)? does not exist/;
 
 const tooOldExtension = (repository: string, cause: unknown) =>
   new Error(
     repository === "community"
-      ? 'The loaded gtfs extension has no gtfs_validate: validation needs the gtfs extension 1.1.0 or later. Update it from the DuckDB community repository with duckdb -c "UPDATE EXTENSIONS (gtfs)". UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.'
-      : `The loaded gtfs extension has no gtfs_validate: validation needs the gtfs extension 1.1.0 or later. gtfs installs from ${repository} (GTFS_EXTENSION_REPOSITORY): install gtfs 1.1.0 or later from it. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`,
+      ? 'The loaded gtfs extension has no gtfs_validate_sql function: validation needs the gtfs extension 1.1.0 or later. Update it from the DuckDB community repository with duckdb -c "UPDATE EXTENSIONS (gtfs)". UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.'
+      : `The loaded gtfs extension has no gtfs_validate_sql function: validation needs the gtfs extension 1.1.0 or later. gtfs installs from ${repository} (GTFS_EXTENSION_REPOSITORY): install gtfs 1.1.0 or later from it. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`,
     { cause },
   );
+
+// DuckDB's errors when a statement needs more memory than memory_limit, or more spill than the disk or
+// max_temp_directory_size allows.
+const MEMORY_ERROR = /Out of Memory Error|max_temp_directory_size|failed to offload|could not allocate/i;
+
+const memoryHint = () =>
+  `DuckDB ran out of memory or temporary disk space with memory_limit ${duckDbMemoryLimit} and ${duckDbThreads} thread${duckDbThreads === 1 ? "" : "s"}: set GTFS_VIZ_DUCKDB_MEMORY_LIMIT (such as 8GB) to give it more memory, GTFS_VIZ_DUCKDB_THREADS (such as 1) to use less, or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space (DuckDB's spill can need a few GiB of free disk for very large feeds).`;
+
+// A DuckDB failure, with the guidance for an extension too old to validate or a run out of memory.
+const explainDuckDbFailure = (error: unknown, repository: string) => {
+  if (!(error instanceof Error)) return error;
+  if (MISSING_FUNCTION.test(error.message)) return tooOldExtension(repository, error);
+  if (MEMORY_ERROR.test(error.message)) return new Error(`${error.message.trimEnd()}\n${memoryHint()}`, { cause: error });
+  return error;
+};
 
 const NOTICES_SQL =
   "SELECT code, severity, filename, csv_row_number, notice::VARCHAR AS notice FROM gtfs_validation_notices ORDER BY code, filename NULLS FIRST, csv_row_number NULLS FIRST, notice::VARCHAR;";
 
-// PRAGMA gtfs_validate, then its notices when the format prints them, in one in-memory DuckDB with the
-// gtfs extension loaded.
-const runValidation = async (directory: string, run: Run): Promise<ValidationResult> => {
-  const { repository, args } = await defaultExtensionStartup();
-  const sql = [
-    buildDuckDbSessionSql(),
-    `PRAGMA gtfs_validate(${sqlString(directory)}, ${sqlString(run.date)});`,
-    ...(run.notices ? [NOTICES_SQL] : []),
-  ].join("\n");
-  let stdout: string;
-  try {
-    ({ stdout } = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-c", sql], repository));
-  } catch (error) {
-    if (error instanceof Error && MISSING_PRAGMA.test(error.message)) throw tooOldExtension(repository, error);
-    throw error;
-  }
-  return parseValidationOutput(stdout);
+const statementsSql = (directory: string, date: string) =>
+  `SELECT step, section, file, sql FROM gtfs_validate_sql(${sqlString(directory)}, ${sqlString(date)}) ORDER BY step;`;
+
+// The script the second DuckDB process reads: the session settings, then each statement on its own,
+// ended on a line of its own so that a trailing comment never joins it to the next. The DuckDB CLI runs
+// and commits each statement separately, so a working table a statement replaces or empties is freed
+// then, not at the end. Only the last statement prints its rows (the summary), then the notices query.
+const statementScript = (session: string, statements: Statement[], notices: boolean) => {
+  const end = ({ sql }: Statement) => `${sql}\n;\n`;
+  return [
+    `${session}\n`,
+    ".mode trash\n",
+    ...statements.slice(0, -1).map(end),
+    ".mode json\n",
+    end(statements[statements.length - 1]),
+    ...(notices ? [`${NOTICES_SQL}\n`] : []),
+  ].join("");
 };
+
+// Validates `directory` in two in-memory DuckDB processes with the gtfs extension loaded: the first only
+// lists the statements PRAGMA gtfs_validate would run (gtfs_validate_sql), the second runs them one by one
+// from a script file (never argv, which is too small for them), then the notices query when the format
+// prints them. Both spill into a new private work directory (unless GTFS_VIZ_DUCKDB_TEMP_DIRECTORY is set),
+// never into the current directory, and the directory is removed afterwards.
+const runValidation = (directory: string, run: Run, cleanup: SignalCleanup) =>
+  inTemporaryDirectory(
+    cleanup,
+    async (work) => {
+      const { repository, args } = await defaultExtensionStartup();
+      const session = buildDuckDbSessionSql(undefined, path.resolve(work, "duckdb-temp"));
+      try {
+        const listed = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-c", `${session}\n${statementsSql(directory, run.date)}`], repository);
+        const statements = parseStatements(listed.stdout);
+        const script = path.resolve(work, "validate.sql");
+        await writeFile(script, statementScript(session, statements, run.notices), { mode: 0o600 });
+        const { stdout } = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-f", script], repository);
+        return parseValidationOutput(stdout);
+      } catch (error) {
+        throw explainDuckDbFailure(error, repository);
+      }
+    },
+    { prefix: "gtfs-tools-validate-work-", readByDuckDb: false },
+  );
 
 // The name `file` has among a directory's `names`: the exact name, else the first name equal to it without
 // case (the official validator lowercases names).
@@ -220,12 +261,17 @@ const extractFeed = async (zipPath: string, directory: string) => {
 };
 
 // Runs `validate` on a new private (0700) temporary directory, which is always removed afterwards: on
-// success, on failure and, through `cleanup`, on Ctrl-C or SIGTERM (which also kill DuckDB).
-const inTemporaryDirectory = async <T>(cleanup: SignalCleanup, validate: (directory: string) => Promise<T>) => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-tools-validate-"));
+// success, on failure and, through `cleanup`, on Ctrl-C or SIGTERM (which also kill DuckDB). A directory
+// whose files DuckDB reads by path (`readByDuckDb`) must not have *, ? or [ in its path.
+const inTemporaryDirectory = async <T>(
+  cleanup: SignalCleanup,
+  validate: (directory: string) => Promise<T>,
+  { prefix = "gtfs-tools-validate-", readByDuckDb = true } = {},
+) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix));
   cleanup.add(directory);
   try {
-    if (GLOB_CHARACTER.test(directory)) {
+    if (readByDuckDb && GLOB_CHARACTER.test(directory)) {
       throw new Error(`The temporary directory ${directory} has *, ? or [, which DuckDB reads as a file pattern: set TMPDIR to a directory without them.`);
     }
     return await validate(directory);
@@ -239,7 +285,7 @@ const inTemporaryDirectory = async <T>(cleanup: SignalCleanup, validate: (direct
 const validateZip = (zipPath: string, run: Run, cleanup: SignalCleanup) =>
   inTemporaryDirectory(cleanup, async (directory) => {
     const inSubfolder = await extractFeed(zipPath, directory);
-    const result = await runValidation(directory, run);
+    const result = await runValidation(directory, run, cleanup);
     return inSubfolder ? withSubfolderNotice(result, run) : result;
   });
 
@@ -253,10 +299,10 @@ const validateDirectory = async (directory: string, run: Run, cleanup: SignalCle
     const name = findFile(names, file);
     return name ? [[file, name] as const] : [];
   });
-  if (!GLOB_CHARACTER.test(directory) && files.every(([file, name]) => file === name)) return runValidation(directory, run);
+  if (!GLOB_CHARACTER.test(directory) && files.every(([file, name]) => file === name)) return runValidation(directory, run, cleanup);
   return inTemporaryDirectory(cleanup, async (links) => {
     for (const [file, name] of files) await symlink(path.join(directory, name), path.join(links, file));
-    return runValidation(links, run);
+    return runValidation(links, run, cleanup);
   });
 };
 

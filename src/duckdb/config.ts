@@ -21,9 +21,11 @@ export const duckDbMemoryLimit =
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-export const buildDuckDbSessionSql = (dbPath?: string) => {
+// DuckDB spills into GTFS_VIZ_DUCKDB_TEMP_DIRECTORY when it is set, else into `defaultTempDirectory`,
+// else beside the database (`<dbPath>.tmp`).
+export const buildDuckDbSessionSql = (dbPath?: string, defaultTempDirectory?: string) => {
   const configuredTempDirectory = process.env.GTFS_VIZ_DUCKDB_TEMP_DIRECTORY?.trim();
-  const tempDirectory = configuredTempDirectory || (dbPath ? `${dbPath}.tmp` : undefined);
+  const tempDirectory = configuredTempDirectory || defaultTempDirectory || (dbPath ? `${dbPath}.tmp` : undefined);
   return (
     [
       `SET threads = ${duckDbThreads}`,
