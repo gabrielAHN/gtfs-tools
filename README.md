@@ -62,7 +62,7 @@ Never put credentials in a URL. URLs with a user name or password are refused, a
 ## Validate a feed
 
 `gtfs-tools validate <feed.zip|directory|https://…|s3://…|r2://…>` checks a feed with the gtfs DuckDB
-extension's `gtfs_validate` pragma and prints a summary by rule:
+extension's validation and prints a summary by rule:
 
 ```bash
 gtfs-tools validate ./feed.zip                                   # summary table
@@ -88,6 +88,15 @@ gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
   temporary directory's disk.
 - **Extension:** it needs the gtfs extension 1.1.0 or later. Update an older one from the community
   repository with `duckdb -c "UPDATE EXTENSIONS (gtfs)"`; the CLI never updates it itself.
+- **Memory:** the CLI gets the validation's statements from the extension's `gtfs_validate_sql` and runs
+  them one at a time, each committed on its own, so DuckDB frees each working table as soon as a statement
+  replaces or empties it. Memory stays bounded and large feeds such as Paris (an 809 MB `stop_times.txt`)
+  validate. DuckDB spills what does not fit into a private temporary directory that is removed afterwards,
+  never into the current directory. `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `8GB`) and
+  `GTFS_VIZ_DUCKDB_THREADS` change its memory limit (default: half the RAM, at most 4 GB) and threads
+  (default: 2 at most; fewer use less memory), and `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` puts the spill on another
+  disk: very large feeds can need a few GiB of free disk for it. An out-of-memory or temp-space error names
+  these settings.
 
 ## Dashboard
 

@@ -8,13 +8,20 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 
 ### Added
 - `validate <feed.zip|directory|https://…|s3://…|r2://…>` validates a feed with the gtfs DuckDB extension's
-  `gtfs_validate` pragma, which ports the MobilityData GTFS validator's rules for the 8 files the extension
+  validation, which ports the MobilityData GTFS validator's rules for the 8 files the extension
   imports (stops, pathways, routes, trips, stop_times, shapes, calendar, calendar_dates). It prints a summary
   by rule, or with `--format json` a report shaped like the validator's `report.json` (every notice of each
   code) and with `--format csv` one row per notice. `--date YYYY-MM-DD` sets the date validated for
   (default: today).
 - `validate` exits 0 without ERROR notices, 1 with at least one and 2 when validation could not run. It
   needs the gtfs extension 1.1.0 or later and says how to update an older one; it never updates it itself.
+- `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
+  a time in a DuckDB session, each committed on its own, so DuckDB frees a working table as soon as a
+  statement replaces or empties it: memory stays bounded and large feeds such as Paris validate. DuckDB
+  spills into a private temporary directory that is removed afterwards, also on Ctrl-C or SIGTERM, never
+  into the current directory, unless `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. An out-of-memory or
+  temp-space error names the memory limit and threads in use and how to change them
+  (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`, `GTFS_VIZ_DUCKDB_THREADS`, `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`).
 - Remote feeds download and authenticate as for `import`. A zip is read from a private temporary directory
   that is removed afterwards, also on Ctrl-C or SIGTERM. Validation never changes the imported dataset or
   the dashboard.
