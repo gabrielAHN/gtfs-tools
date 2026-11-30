@@ -127,12 +127,18 @@ const commandHelp: Record<string, string> = {
 
   validate: `${VALIDATE_USAGE} [flags]
 
-  Validate a GTFS feed with the gtfs DuckDB extension's gtfs_validate pragma and
-  print a summary by rule. The rules port the MobilityData GTFS validator's rules
-  for the 8 files the extension imports: stops.txt, pathways.txt, routes.txt,
-  trips.txt, stop_times.txt, shapes.txt, calendar.txt and calendar_dates.txt.
-  Other files (agency, feed_info, frequencies, transfers, fares, flex, …) are not
-  validated. Validation never changes the imported dataset or the dashboard.
+  Validate a GTFS feed with the gtfs DuckDB extension and print a summary by
+  rule. The rules port the MobilityData GTFS validator's rules for the 8 files
+  the extension imports: stops.txt, pathways.txt, routes.txt, trips.txt,
+  stop_times.txt, shapes.txt, calendar.txt and calendar_dates.txt. Other files
+  (agency, feed_info, frequencies, transfers, fares, flex, …) are not validated.
+  Validation never changes the imported dataset or the dashboard.
+
+  The statements of the extension's gtfs_validate_sql run one at a time, so
+  memory stays bounded, and DuckDB spills to a private temporary directory that
+  is removed afterwards. Very large feeds can need more memory or spill space:
+  GTFS_VIZ_DUCKDB_MEMORY_LIMIT, GTFS_VIZ_DUCKDB_THREADS and
+  GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change them (${CLI} help lists them).
 
   Arguments (one is required):
     <feed.zip>        Path to a local GTFS zip file

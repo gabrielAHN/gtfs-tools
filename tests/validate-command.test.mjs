@@ -824,6 +824,27 @@ test("when DuckDB fails, validation exits 2 and still removes the temporary dire
   assert.deepEqual(await readdir(env.tmp), [], "the extraction and work directories are removed")
 })
 
+test("an error while the statements run names no install problem: the first DuckDB process already loaded gtfs", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  for (const message of [
+    "Invalid Input Error: gtfs_vc_example could not read a value",
+    "Out of Memory Error: failed to allocate data of size 1.0 GiB in gtfs_vr_stoptimes_travel_speed",
+  ]) {
+    await env.respond({ stdout: "", stderr: `${message}\n`, exit: 1 })
+    const result = await env.cli("validate", zipPath)
+    assert.equal(result.code, 2, result.stderr)
+    assert.ok(result.stderr.includes(message), result.stderr)
+    assert.doesNotMatch(result.stderr, /gtfs execution failed|installs from|community repository|No fallback/, result.stderr)
+    assert.deepEqual((await env.invocations()).slice(-2).map(({ kind }) => kind), ["statements", "run"], "the run failed, not the statement list")
+  }
+  // The statement list's own process still names install problems.
+  await env.respond({ statementsStderr: "IO Error: Failed to download extension \"gtfs\"\n", statementsExit: 1 })
+  const install = await env.cli("validate", zipPath)
+  assert.equal(install.code, 2, install.stderr)
+  assert.match(install.stderr, /installs from the DuckDB community repository/)
+})
+
 test("an unreadable local source exits 2 with import's messages, without running DuckDB", async (t) => {
   const env = await setup(t)
   await writeFile(path.join(env.root, "notes.txt"), "not a zip")
@@ -1075,6 +1096,10 @@ test("help documents validate, its sources, formats and exit codes", async (t) =
     assert.match(help.stdout, /0\s+No ERROR notice/)
     assert.match(help.stdout, /1\s+At least one ERROR notice/)
     assert.match(help.stdout, /2\s+Validation could not run/)
+    assert.doesNotMatch(help.stdout, /gtfs_validate pragma/, "validate no longer runs the pragma")
+    assert.match(help.stdout, /gtfs_validate_sql/)
+    assert.match(help.stdout, /one at a time/)
+    assert.match(help.stdout, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/)
   }
   const general = await env.cli("help")
   assert.ok(general.stdout.includes("validate <feed.zip|directory|https://…|s3://…|r2://…>"), general.stdout)

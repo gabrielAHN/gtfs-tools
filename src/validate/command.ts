@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { Args } from "../args.js";
 import { buildDuckDbSessionSql, duckDbMemoryLimit, duckDbThreads } from "../duckdb/config.js";
-import { defaultExtensionStartup, runDuckDb } from "../duckdb/runner.js";
+import { defaultExtensionStartup, runDuckDb, runDuckDbCommand } from "../duckdb/runner.js";
 import { EntryTooLargeError, extractZipEntry, listZipEntries, validateFeed } from "../feed/zip.js";
 import { safeTerminalText } from "../output/safe-text.js";
 import { cleanupOnSignal, downloadFeed } from "../remote/download.js";
@@ -139,7 +139,9 @@ const runValidation = (directory: string, run: Run, cleanup: SignalCleanup) =>
         const statements = parseStatements(listed.stdout);
         const script = path.resolve(work, "validate.sql");
         await writeFile(script, statementScript(session, statements, run.notices), { mode: 0o600 });
-        const { stdout } = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-f", script], repository);
+        // gtfs installed and loaded in the first process, so an error here comes from a statement (every one
+        // names a gtfs_* macro), never from installing: no install guidance.
+        const { stdout } = await runDuckDbCommand(["-bail", "-json", ...args, ":memory:", "-f", script]);
         return parseValidationOutput(stdout);
       } catch (error) {
         throw explainDuckDbFailure(error, repository);
