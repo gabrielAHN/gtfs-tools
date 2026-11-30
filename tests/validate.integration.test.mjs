@@ -1,7 +1,8 @@
-// `gtfs-tools validate` with a real DuckDB CLI and gtfs extension (1.1.0 or later, which has
-// PRAGMA gtfs_validate). Skipped unless DUCKDB_BIN and GTFS_EXTENSION are set; the extension is
-// served from a loopback repository through GTFS_EXTENSION_REPOSITORY, as in
-// remote-import.integration.test.mjs.
+// `gtfs-tools validate` with a real DuckDB CLI and gtfs extension (1.1.0 or later, which has the
+// gtfs_validate_sql table function): the CLI lists the statements in one DuckDB process and runs them
+// one by one in a second, spilling into a private work directory. Skipped unless DUCKDB_BIN and
+// GTFS_EXTENSION are set; the extension is served from a loopback repository through
+// GTFS_EXTENSION_REPOSITORY, as in remote-import.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createReadStream } from "node:fs"
@@ -19,7 +20,7 @@ const dependencyCache = process.env.GTFS_DEPENDENCY_CACHE
 const skip =
   realDuckDb && extensionFile
     ? false
-    : "Set DUCKDB_BIN and GTFS_EXTENSION (gtfs 1.1.0 or later; GTFS_DEPENDENCY_CACHE holding spatial) to run"
+    : "Set DUCKDB_BIN and GTFS_EXTENSION (gtfs 1.1.0 or later, with gtfs_validate_sql; GTFS_DEPENDENCY_CACHE holding spatial) to run"
 
 const run = (command, args, options = {}) =>
   new Promise((resolve, reject) => {
@@ -163,7 +164,9 @@ test("gtfs-tools validate reports missing_recommended_file for a feed without sh
   assert.ok(csv.stdout.startsWith("code,severity,filename,csv_row_number,notice\r\n"), csv.stdout)
   assert.match(csv.stdout, /\r\nmissing_recommended_file,WARNING,[^\r\n]*shapes\.txt/)
 
-  // Nothing is left behind: no temporary directory, no dataset.
+  // Nothing is left behind: no temporary or work directory, no dataset, and no DuckDB spill (.tmp) in the
+  // current directory.
   assert.deepEqual(await readdir(tmp), [])
+  assert.ok(!(await readdir(root)).includes(".tmp"), "DuckDB spilled into the current directory")
   assert.equal(await readdir(path.join(home, ".gtfs-viz-cli", "current")).catch((error) => error.code), "ENOENT")
 })
