@@ -139,8 +139,8 @@ const statementScript = (session: string, statements: Statement[], notices: bool
 // Validates `directory` in two in-memory DuckDB processes with the gtfs extension loaded: the first only
 // lists the statements PRAGMA gtfs_validate would run (gtfs_validate_sql), the second runs them one by one
 // from a script file (never argv, which is too small for them), then the notices query when the format
-// prints them. Both spill into a new private work directory (unless GTFS_VIZ_DUCKDB_TEMP_DIRECTORY is set),
-// never into the current directory, and the directory is removed afterwards.
+// prints them. Both spill into a new private work directory in TMPDIR, which is removed afterwards, or into
+// GTFS_VIZ_DUCKDB_TEMP_DIRECTORY when that is set.
 const runValidation = (directory: string, run: Run, cleanup: SignalCleanup) =>
   inTemporaryDirectory(
     cleanup,
