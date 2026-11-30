@@ -28,3 +28,24 @@ test("README has a Validate a feed section naming the covered files and what is 
   for (const file of ["agency", "feed_info", "frequencies", "transfers", "fares", "flex"]) assert.match(text, new RegExp(`\\b${file}\\b`), file)
   assert.match(section, /```bash\n[\s\S]*gtfs-tools validate [\s\S]*```/, "examples")
 })
+
+test("the docs say validation runs its statements one at a time, where DuckDB spills, and the memory settings", async () => {
+  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8")
+  const section = (/^## Validate a feed\n([\s\S]*?)(?=^## )/m.exec(readme)?.[1] ?? "").replace(/\s+/g, " ")
+  assert.match(section, /gtfs_validate_sql/)
+  assert.match(section, /one at a time/)
+  assert.match(section, /Paris/)
+  assert.match(section, /private temporary directory[^.]*removed afterwards/)
+  for (const doc of ["../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md", "../CHANGELOG.md"]) {
+    const text = await read(doc)
+    assert.match(text, /one at a time/, `${doc}: statements one at a time`)
+    assert.match(text, /private temporary directory/, `${doc}: spill directory`)
+  }
+  for (const doc of [section, await read("../skills/gtfs-tools/references/commands.md")]) {
+    for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_THREADS", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(doc.includes(name), name)
+  }
+  // No doc still says validation runs the pragma.
+  for (const doc of ["../README.md", "../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]) {
+    assert.doesNotMatch(await read(doc), /gtfs_validate` pragma/, doc)
+  }
+})
