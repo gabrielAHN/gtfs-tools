@@ -1,6 +1,8 @@
-// `gtfs-tools validate` with a fake DuckDB: usage, --date, sources (zip, directory, remote), the PRAGMA it
-// runs, the three output formats, exit codes, cleanup of the private temporary directory and the guidance
-// for an extension without gtfs_validate. The real extension is exercised by validate.integration.test.mjs.
+// `gtfs-tools validate` with a fake DuckDB: usage, --date, sources (zip, directory, remote), the statements
+// it gets from gtfs_validate_sql and runs one by one from a script, the private work directory DuckDB
+// spills into, the three output formats, exit codes, cleanup of the private temporary directories and the
+// guidance for an extension without gtfs_validate_sql or out of memory. The real extension is exercised by
+// validate.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
@@ -23,17 +25,29 @@ const run = (command, args, options = {}) =>
     child.on("close", (code) => resolve({ code, stdout, stderr }))
   })
 
-// A fake DuckDB CLI. It appends one JSON line per run to FAKE_DUCKDB_LOG with its argv, its stdin and,
-// when the SQL holds a gtfs_validate PRAGMA, the files of the directory it names (read while it runs).
-// Then it prints FAKE_DUCKDB_STDOUT / FAKE_DUCKDB_STDERR (file contents) and exits FAKE_DUCKDB_EXIT.
+// A fake DuckDB CLI, run twice per validation. The first run (kind "statements") gets the statement list
+// with `-c "... FROM gtfs_validate_sql('<dir>', '<date>') ..."`; it records the files of that directory
+// (read while it runs) and prints FAKE_STATEMENTS_STDOUT / FAKE_STATEMENTS_STDERR, exiting
+// FAKE_STATEMENTS_EXIT. The second (kind "run") gets a script file with `-f`; it records the script and
+// prints FAKE_DUCKDB_STDOUT / FAKE_DUCKDB_STDERR, exiting FAKE_DUCKDB_EXIT. Each run appends one JSON line
+// to FAKE_DUCKDB_LOG with its argv, stdin, its temp_directory setting and the mode of that setting's parent
+// (the private work directory) while it runs.
 const FAKE_DUCKDB = `#!/usr/bin/env node
 import { appendFileSync, readFileSync, readdirSync, statSync } from "node:fs"
+import path from "node:path"
 const argv = process.argv.slice(2)
 let stdin = ""
 try { stdin = readFileSync(0, "utf8") } catch {}
-const sql = argv[argv.indexOf("-c") + 1] ?? ""
-const match = /gtfs_validate\\('((?:[^']|'')*)'/.exec(sql)
-const directory = match ? match[1].replaceAll("''", "'") : undefined
+const option = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined)
+const unquote = (text) => text.replaceAll("''", "'")
+const sql = option("-c") ?? ""
+const scriptPath = option("-f")
+let script
+if (scriptPath) { try { script = readFileSync(scriptPath, "utf8") } catch (error) { script = String(error) } }
+const kind = /FROM gtfs_validate_sql\\(/.test(sql) ? "statements" : scriptPath ? "run" : "other"
+const match = /gtfs_validate_sql\\('((?:[^']|'')*)', '((?:[^']|'')*)'\\)/.exec(sql)
+const directory = match ? unquote(match[1]) : undefined
+const date = match ? unquote(match[2]) : undefined
 let files
 let mode
 if (directory) {
@@ -42,17 +56,32 @@ if (directory) {
     mode = statSync(directory).mode & 0o777
   } catch (error) { files = String(error) }
 }
-appendFileSync(process.env.FAKE_DUCKDB_LOG, JSON.stringify({ argv, stdin, directory, files, mode, pid: process.pid }) + "\\n")
-// FAKE_DUCKDB_HANG: run until killed, as a long validation would.
-if (process.env.FAKE_DUCKDB_HANG) setInterval(() => {}, 1000)
+const temp = /^SET temp_directory = '((?:[^']|'')*)';$/m.exec(kind === "run" ? script : sql)
+const tempDirectory = temp ? unquote(temp[1]) : undefined
+let workMode
+if (tempDirectory) { try { workMode = statSync(path.dirname(tempDirectory)).mode & 0o777 } catch {} }
+appendFileSync(process.env.FAKE_DUCKDB_LOG, JSON.stringify({ kind, argv, stdin, sql, script, scriptPath, directory, date, files, mode, tempDirectory, workMode, pid: process.pid }) + "\\n")
+const prefix = kind === "statements" ? "FAKE_STATEMENTS" : "FAKE_DUCKDB"
+// FAKE_DUCKDB_HANG: the run of the statements goes on until killed, as a long validation would.
+if (kind === "run" && process.env.FAKE_DUCKDB_HANG) setInterval(() => {}, 1000)
 else {
 const read = (name) => (process.env[name] ? readFileSync(process.env[name], "utf8") : "")
-process.stdout.write(read("FAKE_DUCKDB_STDOUT"))
-process.stderr.write(read("FAKE_DUCKDB_STDERR"))
+process.stdout.write(read(prefix + "_STDOUT"))
+process.stderr.write(read(prefix + "_STDERR"))
 // Not process.exit(): it can cut a large write to a pipe short.
-process.exitCode = Number(process.env.FAKE_DUCKDB_EXIT || 0)
+process.exitCode = Number(process.env[prefix + "_EXIT"] || 0)
 }
 `
+
+// Rows as DuckDB 2.0's -json mode prints them: one row per line, the brackets on the first and last.
+const duckDbJson = (rows) => `[${rows.map((row) => JSON.stringify(row)).join(",\n")}]\n`
+
+// What gtfs_validate_sql returns by default: a few statements, the last one returning the summary.
+const STATEMENTS = [
+  { step: 1, section: "schema", file: null, sql: "CREATE OR REPLACE TEMP TABLE gtfs_validation_state (validation_date DATE, directory VARCHAR);" },
+  { step: 2, section: "load", file: "stops.txt", sql: "INSERT INTO gtfs_validation_state VALUES (DATE '2026-03-01', '/feed');" },
+  { step: 3, section: "finish", file: null, sql: "SELECT * FROM gtfs_validation_summary();" },
+]
 
 let bundlePromise
 // One bundle per test file run.
@@ -91,6 +120,8 @@ const setup = async (t) => {
   const log = path.join(root, "duckdb-log.jsonl")
   const stdoutFile = path.join(root, "duckdb-stdout.txt")
   const stderrFile = path.join(root, "duckdb-stderr.txt")
+  const statementsStdoutFile = path.join(root, "statements-stdout.txt")
+  const statementsStderrFile = path.join(root, "statements-stderr.txt")
   const env = { ...process.env, HOME: home, TMPDIR: tmp, DUCKDB_BIN: fake, FAKE_DUCKDB_LOG: log }
   delete env.AI_AGENT
   delete env.GTFS_EXTENSION_REPOSITORY
@@ -99,26 +130,35 @@ const setup = async (t) => {
     const overrides = typeof args.at(-1) === "object" ? args.pop() : {}
     return run(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, ...overrides }, cwd: root })
   }
-  // What the fake DuckDB prints: the summary array, then the notices array (as `-json` does).
-  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0 } = {}) => {
+  // What the fake DuckDB prints. The statements query answers `statements`; the run of the statements
+  // prints the summary array, then the notices array (as `-json` does).
+  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
     await writeFile(stdoutFile, stdout ?? `${JSON.stringify(summary)}\n${JSON.stringify(notices)}\n`)
     await writeFile(stderrFile, stderr)
+    await writeFile(statementsStdoutFile, statementsExit ? "" : duckDbJson(statements))
+    await writeFile(statementsStderrFile, statementsStderr)
     env.FAKE_DUCKDB_STDOUT = stdoutFile
     env.FAKE_DUCKDB_STDERR = stderrFile
     env.FAKE_DUCKDB_EXIT = String(exit)
+    env.FAKE_STATEMENTS_STDOUT = statementsStdoutFile
+    env.FAKE_STATEMENTS_STDERR = statementsStderrFile
+    env.FAKE_STATEMENTS_EXIT = String(statementsExit)
   }
   const invocations = async () =>
     (await readFile(log, "utf8").catch(() => ""))
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line))
+  // The statement-list queries and the runs of the statements, in order.
+  const queries = async () => (await invocations()).filter((invocation) => invocation.kind === "statements")
+  const runs = async () => (await invocations()).filter((invocation) => invocation.kind === "run")
   // The CLI as a child process the test can signal; `exited` resolves to { code, signal }.
   const start = (...args) => {
     const child = spawn(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, FAKE_DUCKDB_HANG: "1" }, cwd: root, stdio: "ignore" })
     const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })))
     return { child, exited }
   }
-  return { root, home, tmp, cli, start, respond, invocations, dataRoot: path.join(home, ".gtfs-viz-cli") }
+  return { root, home, tmp, cli, start, respond, invocations, queries, runs, dataRoot: path.join(home, ".gtfs-viz-cli") }
 }
 
 const SUMMARY = [
@@ -151,35 +191,46 @@ const writeFeedDirectory = async (directory) => {
   await writeFile(path.join(directory, "routes.txt"), "route_id,route_short_name,route_long_name,route_type\nR1,1,Main,3\n")
 }
 
-const pragmaSql = (invocation) => invocation.argv[invocation.argv.indexOf("-c") + 1]
+const cmdsOf = (argv) => argv.flatMap((value, index) => (argv[index - 1] === "-cmd" ? [value] : []))
+const sessionSettings = (sql) => sql.split("\n").filter((line) => line.startsWith("SET "))
 
-test("a directory source runs gtfs_validate on it in one in-memory DuckDB with the gtfs extension", async (t) => {
+test("a directory source gets its statements from gtfs_validate_sql, then runs them in a second in-memory DuckDB", async (t) => {
   const env = await setup(t)
-  // A quote in the path must reach the PRAGMA as a correctly quoted SQL string.
+  // A quote in the path must reach the statements query as a correctly quoted SQL string.
   const feed = path.join(env.root, "it's feed")
   await writeFeedDirectory(feed)
   await env.respond({ summary: SUMMARY, notices: NOTICES })
   const result = await env.cli("validate", feed, "--date", "2026-03-01")
   assert.equal(result.code, 1, result.stderr)
   const invocations = await env.invocations()
-  assert.equal(invocations.length, 1, "one DuckDB process")
-  const [{ argv, files }] = invocations
-  assert.deepEqual(Object.keys(files), ["routes.txt", "stops.txt"], "the directory itself is validated")
-  assert.equal(invocations[0].directory, feed)
-  assert.deepEqual(argv.slice(argv.indexOf("-c") - 1, argv.indexOf("-c")), [":memory:"])
-  assert.ok(argv.includes("-json"), argv.join(" "))
-  assert.ok(argv.includes("-bail"), argv.join(" "))
-  const cmds = argv.flatMap((value, index) => (argv[index - 1] === "-cmd" ? [value] : []))
-  assert.deepEqual(cmds, ["INSTALL gtfs FROM community", "LOAD gtfs"])
-  const sql = pragmaSql(invocations[0])
-  assert.ok(sql.includes(`PRAGMA gtfs_validate('${feed.replaceAll("'", "''")}', '2026-03-01');`), sql)
-  // The table prints only the summary, so it does not fetch the notices; json and csv do, after the PRAGMA.
-  assert.doesNotMatch(sql, /gtfs_validation_notices/)
+  assert.deepEqual(invocations.map(({ kind }) => kind), ["statements", "run"], "two DuckDB processes")
+  const [query, runStatements] = invocations
+  assert.deepEqual(Object.keys(query.files), ["routes.txt", "stops.txt"], "the directory itself is validated")
+  assert.equal(query.directory, feed)
+  assert.equal(query.date, "2026-03-01")
+  assert.ok(query.sql.includes(`SELECT step, section, file, sql FROM gtfs_validate_sql('${feed.replaceAll("'", "''")}', '2026-03-01') ORDER BY step;`), query.sql)
+  // The statement list is all the first process does: no validation, no notices.
+  assert.doesNotMatch(query.sql, /PRAGMA gtfs_validate|gtfs_validation_notices|gtfs_validation_summary/)
+  for (const { argv } of invocations) {
+    assert.ok(argv.includes(":memory:"), argv.join(" "))
+    assert.ok(argv.includes("-json"), argv.join(" "))
+    assert.ok(argv.includes("-bail"), argv.join(" "))
+    assert.deepEqual(cmdsOf(argv), ["INSTALL gtfs FROM community", "LOAD gtfs"])
+  }
+  assert.deepEqual(query.argv.slice(query.argv.indexOf("-c") - 1, query.argv.indexOf("-c")), [":memory:"])
+  // The second process reads a script file: same session settings, then the statements.
+  assert.deepEqual(runStatements.argv.slice(runStatements.argv.indexOf("-f") - 1, runStatements.argv.indexOf("-f")), [":memory:"])
+  assert.ok(!runStatements.argv.includes("-c"), runStatements.argv.join(" "))
+  assert.deepEqual(sessionSettings(runStatements.script), sessionSettings(query.sql))
+  assert.match(sessionSettings(query.sql).join("\n"), /^SET threads = \d+;\nSET memory_limit = '[^']+';\nSET preserve_insertion_order = false;\nSET temp_directory = '[^']+';$/)
+  for (const { sql } of STATEMENTS) assert.ok(runStatements.script.includes(sql), sql)
+  // The table prints only the summary, so it does not fetch the notices; json and csv do, after the last statement.
+  assert.doesNotMatch(runStatements.script, /gtfs_validation_notices/)
   for (const format of ["json", "csv"]) {
     await env.cli("validate", feed, "--date", "2026-03-01", "--format", format)
-    const formatSql = pragmaSql((await env.invocations()).at(-1))
-    assert.match(formatSql, /SELECT code, severity, filename, csv_row_number, notice(::VARCHAR AS notice)? FROM gtfs_validation_notices/)
-    assert.ok(formatSql.indexOf("PRAGMA gtfs_validate") < formatSql.indexOf("FROM gtfs_validation_notices"), formatSql)
+    const { script } = (await env.runs()).at(-1)
+    assert.match(script, /SELECT code, severity, filename, csv_row_number, notice(::VARCHAR AS notice)? FROM gtfs_validation_notices/)
+    assert.ok(script.indexOf(STATEMENTS.at(-1).sql) < script.indexOf("FROM gtfs_validation_notices"), script)
   }
 })
 
@@ -190,9 +241,9 @@ test("GTFS_EXTENSION_REPOSITORY selects where gtfs installs from", async (t) => 
   await env.respond()
   const result = await env.cli("validate", feed, { GTFS_EXTENSION_REPOSITORY: "http://127.0.0.1:9/repo" })
   assert.equal(result.code, 0, result.stderr)
-  const [{ argv }] = await env.invocations()
-  const cmds = argv.flatMap((value, index) => (argv[index - 1] === "-cmd" ? [value] : []))
-  assert.deepEqual(cmds, ["INSTALL gtfs FROM 'http://127.0.0.1:9/repo'", "LOAD gtfs"])
+  const invocations = await env.invocations()
+  assert.equal(invocations.length, 2)
+  for (const { argv } of invocations) assert.deepEqual(cmdsOf(argv), ["INSTALL gtfs FROM 'http://127.0.0.1:9/repo'", "LOAD gtfs"])
 })
 
 test("the table format names the source and date, lists the summary and counts notices", async (t) => {
@@ -255,7 +306,7 @@ test("--date must be a real YYYY-MM-DD date and defaults to today in local time"
   assert.deepEqual(await env.invocations(), [], "no DuckDB run for a bad date")
   const leap = await env.cli("validate", feed, "--date", "2028-02-29")
   assert.equal(leap.code, 0, leap.stderr)
-  assert.ok(pragmaSql((await env.invocations())[0]).includes("', '2028-02-29');"))
+  assert.equal((await env.queries())[0].date, "2028-02-29")
   // The default is the local date: UTC-12 and UTC+14 are 26 hours apart, so they never share a date
   // and at least one of them differs from the UTC date.
   for (const [zone, offsetHours] of [["Etc/GMT+12", -12], ["Etc/GMT-14", 14]]) {
@@ -264,8 +315,7 @@ test("--date must be a real YYYY-MM-DD date and defaults to today in local time"
     const local = await env.cli("validate", feed, { TZ: zone })
     const after = localDate()
     assert.equal(local.code, 0, local.stderr)
-    const sql = pragmaSql((await env.invocations()).at(-1))
-    const date = /, '(\d{4}-\d{2}-\d{2})'\);/.exec(sql)?.[1]
+    const { date, sql } = (await env.queries()).at(-1)
     assert.ok(date === before || date === after, `${zone}: ${sql}`)
     assert.ok(local.stdout.startsWith(`Validated feed for ${date} `), local.stdout)
   }
@@ -351,15 +401,17 @@ test("--format csv with no notices prints only the header and exits 0", async (t
   })
 })
 
-test("an extension without gtfs_validate exits 2 with update guidance and never updates it itself", async (t) => {
+test("an extension without gtfs_validate_sql exits 2 with update guidance and never updates it itself", async (t) => {
   const env = await setup(t)
   const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
-  await env.respond({ stdout: "", stderr: 'Catalog Error: Pragma Function with name gtfs_validate does not exist!\nDid you mean "gtfs_import"?\n', exit: 1 })
+  // What DuckDB says with the community release 1.0.2, which has neither gtfs_validate_sql nor the pragma.
+  await env.respond({ statementsStderr: 'Catalog Error: Table Function with name gtfs_validate_sql does not exist!\nDid you mean "gtfs_import"?\n', statementsExit: 1 })
   const community = await env.cli("validate", zipPath)
   assert.equal(community.code, 2, community.stderr)
   assert.equal(community.stdout, "")
   assert.ok(community.stderr.startsWith("Validation failed: feed.zip\n"), community.stderr)
   assert.match(community.stderr, /gtfs extension 1\.1\.0 or later/)
+  assert.match(community.stderr, /gtfs_validate_sql/)
   assert.ok(community.stderr.includes('duckdb -c "UPDATE EXTENSIONS (gtfs)"'), community.stderr)
   assert.match(community.stderr, /never run automatically/)
   const custom = await env.cli("validate", zipPath, { GTFS_EXTENSION_REPOSITORY: "http://127.0.0.1:9/repo" })
@@ -367,7 +419,7 @@ test("an extension without gtfs_validate exits 2 with update guidance and never 
   assert.match(custom.stderr, /gtfs extension 1\.1\.0 or later/)
   assert.ok(custom.stderr.includes("http://127.0.0.1:9/repo"), custom.stderr)
   const invocations = await env.invocations()
-  assert.equal(invocations.length, 2, "one DuckDB run per validation, nothing more")
+  assert.deepEqual(invocations.map(({ kind }) => kind), ["statements", "statements"], "one statement query per validation, nothing more")
   for (const { argv } of invocations) assert.doesNotMatch(argv.join("\n"), /UPDATE EXTENSIONS|FORCE INSTALL/)
   assert.deepEqual(await readdir(env.tmp), [])
 })
@@ -398,7 +450,7 @@ test("a zip is validated from a private temporary directory holding only the 8 f
   assert.equal(result.code, 1, result.stderr)
   assert.equal(result.stderr, "")
   assert.ok(result.stdout.startsWith("Validated my feed.zip for 2026-03-01 "), result.stdout)
-  const [{ directory, files, mode }] = await env.invocations()
+  const [{ directory, files, mode }] = await env.queries()
   assert.equal(path.dirname(directory), env.tmp, "a new directory in the system temporary directory")
   assert.equal(mode, 0o700, "private")
   assert.deepEqual(Object.keys(files).sort(), [...VALIDATED_FILES].sort())
@@ -475,7 +527,7 @@ test("a zip is read as the official validator reads it: root entries only, names
   await env.respond()
   const result = await env.cli("validate", zipPath)
   assert.equal(result.code, 1, "invalid_input_files_in_subfolder is an ERROR")
-  const [{ files }] = await env.invocations()
+  const [{ files }] = await env.queries()
   assert.deepEqual(files, { "calendar_dates.txt": "root dates\n", "routes.txt": "routes in another case\n", "stops.txt": "root stops\n" })
   assert.equal(
     result.stderr,
@@ -496,7 +548,7 @@ test("of root entries equal without case, the first in zip order is validated, a
   await env.respond()
   const result = await env.cli("validate", zipPath)
   assert.equal(result.code, 0, result.stderr)
-  const [{ files }] = await env.invocations()
+  const [{ files }] = await env.queries()
   assert.deepEqual(files, { "routes.txt": "routes\n", "stops.txt": "first\n" })
   assert.equal(
     result.stderr,
@@ -551,7 +603,7 @@ test("a directory whose path has *, ? or [ is validated through links, so DuckDB
   await env.respond()
   const result = await env.cli("validate", feed)
   assert.equal(result.code, 0, result.stderr)
-  const [{ directory, files }] = await env.invocations()
+  const [{ directory, files }] = await env.queries()
   assert.equal(path.dirname(directory), env.tmp)
   assert.equal(files["stops.txt"], "stop_id,stop_name,stop_lat,stop_lon\nS1,One,40.0,-73.0\n")
   assert.deepEqual(await readdir(env.tmp), [])
@@ -562,7 +614,7 @@ test("a directory whose path has *, ? or [ is validated through links, so DuckDB
   assert.equal(refused.code, 2)
   assert.match(refused.stderr, /has \*, \? or \[, which DuckDB reads as a file pattern: set TMPDIR to a directory without them\.\n$/)
   assert.deepEqual(await readdir(patternTmp), [])
-  assert.equal((await env.invocations()).length, 1)
+  assert.equal((await env.invocations()).length, 2, "DuckDB ran for the first validation only")
 })
 
 test("a zip whose path has *, ? or [ is read through a link with a plain name, so unzip never reads it as a pattern", async (t) => {
@@ -580,7 +632,7 @@ test("a zip whose path has *, ? or [ is read through a link with a plain name, s
     const result = await env.cli("validate", zipPath)
     assert.equal(result.code, 0, `${name}: ${result.stderr}`)
     assert.equal(result.stderr, "", name)
-    assert.deepEqual((await env.invocations()).at(-1).files, { "stops.txt": "stop_id\nS1\n" }, name)
+    assert.deepEqual((await env.queries()).at(-1).files, { "stops.txt": "stop_id\nS1\n" }, name)
     assert.deepEqual(await readdir(env.tmp), [], `${name}: the link's directory is removed`)
     await rm(zipPath)
   }
@@ -662,7 +714,7 @@ test("a directory whose file names have another case is validated through lowerc
   await env.respond()
   const result = await env.cli("validate", feed)
   assert.equal(result.code, 0, result.stderr)
-  const [{ directory, files }] = await env.invocations()
+  const [{ directory, files }] = await env.queries()
   assert.equal(path.dirname(directory), env.tmp)
   assert.deepEqual(files, { "routes.txt": "route_id\nR1\n", "stops.txt": "stop_id\nS1\n" })
   assert.deepEqual(await readdir(env.tmp), [], "the links are removed")
@@ -727,14 +779,18 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
     const { child, exited } = env.start("validate", zipPath)
     let invocation
     for (let attempt = 0; attempt < 200 && !invocation; attempt++) {
-      ;[invocation] = await env.invocations()
+      ;[invocation] = await env.runs()
       if (!invocation) await new Promise((resolve) => setTimeout(resolve, 50))
     }
-    assert.ok(invocation, "DuckDB never started")
-    assert.equal((await readdir(env.tmp)).length, 1, "the temporary directory exists while DuckDB runs")
+    assert.ok(invocation, "DuckDB never started running the statements")
+    // The extraction directory and the work directory DuckDB spills into.
+    const work = path.dirname(invocation.tempDirectory)
+    assert.equal(path.dirname(work), env.tmp)
+    assert.equal(invocation.workMode, 0o700)
+    assert.equal((await readdir(env.tmp)).length, 2, "both temporary directories exist while DuckDB runs")
     child.kill(signal)
     assert.deepEqual(await exited, { code: null, signal })
-    assert.deepEqual(await readdir(env.tmp), [])
+    assert.deepEqual(await readdir(env.tmp), [], "the extraction and work directories are removed")
     // Killed, then reaped once the CLI is gone (allow a moment for the reaping).
     const alive = () => { try { process.kill(invocation.pid, 0); return true } catch { return false } }
     for (let attempt = 0; attempt < 40 && alive(); attempt++) await new Promise((resolve) => setTimeout(resolve, 50))
@@ -749,7 +805,7 @@ test("a zip without stops.txt is still validated: the validator reports missing 
   const result = await env.cli("validate", zipPath, "--date", "2026-03-01")
   assert.equal(result.code, 1, result.stderr)
   assert.match(result.stdout, /missing_required_file/)
-  const [{ files }] = await env.invocations()
+  const [{ files }] = await env.queries()
   assert.deepEqual(Object.keys(files), ["routes.txt"])
   assert.deepEqual(await readdir(env.tmp), [])
 })
@@ -762,9 +818,10 @@ test("when DuckDB fails, validation exits 2 and still removes the temporary dire
   assert.equal(result.code, 2, result.stderr)
   assert.ok(result.stderr.startsWith("Validation failed: feed.zip\n"), result.stderr)
   assert.match(result.stderr, /disk on fire/)
+  assert.doesNotMatch(result.stderr, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/, "no memory hint for other errors")
   assert.equal(result.stdout, "")
-  assert.equal((await env.invocations()).length, 1)
-  assert.deepEqual(await readdir(env.tmp), [])
+  assert.deepEqual((await env.invocations()).map(({ kind }) => kind), ["statements", "run"])
+  assert.deepEqual(await readdir(env.tmp), [], "the extraction and work directories are removed")
 })
 
 test("an unreadable local source exits 2 with import's messages, without running DuckDB", async (t) => {
@@ -809,9 +866,11 @@ test("a remote http source downloads as import does, is validated, and its downl
   const report = JSON.parse(result.stdout)
   assert.equal(report.summary.gtfsInput, `${base}/feeds/remote.zip`)
   assert.ok(!(result.stdout + result.stderr).includes("querysecret"), "the query string leaked")
-  const [{ files, argv }] = await env.invocations()
+  const [{ files }] = await env.queries()
   assert.deepEqual(Object.keys(files), ["routes.txt", "stops.txt"])
-  assert.ok(!argv.join(" ").includes("querysecret"), "the query string reached DuckDB")
+  for (const { argv, script } of await env.invocations()) {
+    assert.ok(!(argv.join(" ") + (script ?? "")).includes("querysecret"), "the query string reached DuckDB")
+  }
   assert.deepEqual(await readdir(path.join(env.dataRoot, "downloads")), [], "the download is removed")
   assert.deepEqual(await readdir(env.tmp), [])
   assert.equal(await readFile(statePath, "utf8"), '{"previous":"dataset"}')
@@ -827,7 +886,7 @@ test("a remote http source downloads as import does, is validated, and its downl
   assert.match(missing.stderr, /HTTP 404/)
   assert.ok(!(missing.stdout + missing.stderr).includes("querysecret"), missing.stderr)
   assert.deepEqual(await readdir(path.join(env.dataRoot, "downloads")), [])
-  assert.equal((await env.invocations()).length, 2, "no DuckDB run for a failed download")
+  assert.equal((await env.invocations()).length, 4, "no DuckDB run for a failed download")
 })
 
 test("refused remote sources exit 2 with import's refusals and print nothing of the input", async (t) => {
@@ -865,6 +924,123 @@ test("text from the feed or DuckDB is printed without terminal escape sequences"
   const refused = await env.cli("validate", feed)
   assert.equal(refused.code, 2)
   assert.doesNotMatch(refused.stderr, /[\u001b\u0007]/)
+})
+
+test("the statements reach DuckDB in step order from a script file, each its own statement, none on argv", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  await writeFeedDirectory(feed)
+  // Paris's statements are hundreds of KB: far more than argv may hold on Windows (32 KB).
+  const big = `INSERT INTO gtfs_vc_rule_notices SELECT 'x', '${"y".repeat(400_000)}';`
+  const statements = [
+    { step: 3, section: "finish", file: null, sql: "SELECT * FROM gtfs_validation_summary();" },
+    { step: 1, section: "schema", file: null, sql: "CREATE OR REPLACE TEMP TABLE gtfs_validation_state (validation_date DATE);" },
+    { step: 2, section: "load", file: "stops.txt", sql: big },
+  ]
+  await env.respond({ summary: SUMMARY, notices: NOTICES, statements })
+  const result = await env.cli("validate", feed, "--date", "2026-03-01", "--format", "json")
+  assert.equal(result.code, 1, result.stderr)
+  assert.equal(JSON.parse(result.stdout).notices.length, SUMMARY.length, "the summary and notices are parsed as before")
+  const [run] = await env.runs()
+  for (const { sql } of statements) assert.ok(!run.argv.some((value) => value.includes(sql)), "a statement is on argv")
+  assert.ok(run.argv.join(" ").length < 4096, "argv stays small")
+  assert.equal(run.argv[run.argv.indexOf("-f") + 1], run.scriptPath)
+  assert.equal(path.dirname(run.scriptPath), path.dirname(run.tempDirectory), "the script is in the private work directory")
+  const { script } = run
+  const positions = [statements[1], statements[2], statements[0]].map(({ sql }) => script.indexOf(sql))
+  assert.ok(positions.every((position) => position >= 0), "every statement is in the script")
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, "in step order")
+  // Each statement is ended on a line of its own, so a trailing comment never joins it to the next one.
+  for (const { sql } of statements) assert.ok(script.includes(`${sql}\n;\n`), sql.slice(0, 60))
+  // Only the last statement's rows (the summary) are printed, then the notices.
+  const trash = script.indexOf(".mode trash\n")
+  const json = script.indexOf(".mode json\n")
+  assert.ok(trash >= 0 && trash < positions[0], "earlier statements print nothing")
+  assert.ok(json > positions[1] && json < positions[2], "the last statement prints its rows as JSON")
+  assert.ok(script.indexOf("FROM gtfs_validation_notices") > positions[2])
+})
+
+test("a statement whose path literal holds a quote, a ; and a newline reaches DuckDB intact", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  await writeFeedDirectory(feed)
+  const tricky = "CREATE OR REPLACE TEMP TABLE gtfs_vc_lines AS SELECT * FROM read_text('/feeds/it''s; DROP TABLE x;\n-- feed/stops.txt'); -- loaded; done"
+  await env.respond({ statements: [{ step: 1, section: "load", file: "stops.txt", sql: tricky }, ...STATEMENTS.slice(-1).map((row) => ({ ...row, step: 2 }))] })
+  const result = await env.cli("validate", feed)
+  assert.equal(result.code, 0, result.stderr)
+  const [run] = await env.runs()
+  assert.ok(run.script.includes(`\n${tricky}\n;\n`), run.script)
+})
+
+test("DuckDB spills into a private work directory that is removed afterwards, never into the current directory", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  await writeFeedDirectory(feed)
+  await env.respond({ summary: SUMMARY, notices: NOTICES })
+  const result = await env.cli("validate", feed)
+  assert.equal(result.code, 1, result.stderr)
+  const [query, run] = await env.invocations()
+  const work = path.dirname(run.tempDirectory)
+  assert.equal(path.dirname(work), env.tmp, "a new directory in the system temporary directory")
+  assert.equal(run.workMode, 0o700, "private")
+  assert.equal(query.tempDirectory, run.tempDirectory, "the statement query cannot spill into the current directory either")
+  assert.ok(!run.tempDirectory.startsWith(env.root + path.sep + ".tmp"), run.tempDirectory)
+  assert.deepEqual(await readdir(env.tmp), [], "the work directory is removed after success")
+  // A new one per validation.
+  await env.cli("validate", feed)
+  assert.notEqual((await env.runs())[1].tempDirectory, run.tempDirectory)
+  assert.deepEqual(await readdir(env.tmp), [])
+  // After a DuckDB failure, in either process.
+  await env.respond({ stdout: "", stderr: "Binder Error: no\n", exit: 1 })
+  assert.equal((await env.cli("validate", feed)).code, 2)
+  await env.respond({ statementsStderr: "IO Error: no\n", statementsExit: 1 })
+  assert.equal((await env.cli("validate", feed)).code, 2)
+  assert.deepEqual(await readdir(env.tmp), [], "the work directory is removed after a failure")
+})
+
+test("GTFS_VIZ_DUCKDB_TEMP_DIRECTORY wins over the private work directory", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  await writeFeedDirectory(feed)
+  await env.respond()
+  const spill = path.join(env.root, "my spill's dir")
+  const result = await env.cli("validate", feed, { GTFS_VIZ_DUCKDB_TEMP_DIRECTORY: spill })
+  assert.equal(result.code, 0, result.stderr)
+  const invocations = await env.invocations()
+  assert.equal(invocations.length, 2)
+  for (const { tempDirectory } of invocations) assert.equal(tempDirectory, spill)
+  // The script still lives in a private work directory, removed afterwards.
+  assert.equal(path.dirname(path.dirname(invocations[1].scriptPath)), env.tmp)
+  assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("memory and temp-space errors name the memory limit and threads and how to change them", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  for (const message of [
+    "Out of Memory Error: could not allocate block of size 256.0 KiB (2.9 GiB/3.0 GiB used)",
+    'IO Error: failed to offload data block of size 256.0 KiB (2.9 GiB/3.0 GiB used). This limit was set by the \'max_temp_directory_size\' setting.',
+    "Out of Memory Error: failed to allocate data of size 1.0 GiB",
+  ]) {
+    await env.respond({ stdout: "", stderr: `${message}\n`, exit: 1 })
+    const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "1" })
+    assert.equal(result.code, 2, result.stderr)
+    assert.equal(result.stdout, "")
+    assert.ok(result.stderr.startsWith("Validation failed: feed.zip\n"), result.stderr)
+    assert.ok(result.stderr.includes(message.split(" (")[0]), result.stderr)
+    const hint = result.stderr.trimEnd().split("\n").at(-1)
+    assert.match(hint, /memory_limit 3GB/, hint)
+    assert.match(hint, /\b1 thread\b/, hint)
+    for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_THREADS", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(hint.includes(name), `${name}: ${hint}`)
+    assert.match(hint, /GiB of free disk/, hint)
+    assert.deepEqual(await readdir(env.tmp), [])
+  }
+  // The hint is added after redaction-safe text: escape sequences in DuckDB's message never reach the terminal.
+  await env.respond({ stdout: "", stderr: "Out of Memory Error: \u001b[31mcould not allocate\u001b[0m\n", exit: 1 })
+  const escaped = await env.cli("validate", zipPath)
+  assert.equal(escaped.code, 2)
+  assert.doesNotMatch(escaped.stderr, /\u001b/)
+  assert.match(escaped.stderr, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/)
 })
 
 test("usage errors exit 2 without running DuckDB", async (t) => {
