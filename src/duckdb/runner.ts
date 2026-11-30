@@ -89,25 +89,28 @@ export const runProcess = (command: string, args: string[], options: { cwd?: str
       runningChildren.delete(child);
       reject(error);
     });
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       runningChildren.delete(child);
       const stdoutText = Buffer.concat(stdout).toString("utf8");
       const stderrText = Buffer.concat(stderr).toString("utf8");
       if (code === 0) {
         resolve({ stdout: stdoutText, stderr: stderrText });
       } else {
-        // Keep both streams: callers such as the S3 download inspect stdout of a failed run.
+        // Keep both streams: callers such as the S3 download inspect stdout of a failed run. A process
+        // stopped by a signal (such as the system's SIGKILL when memory runs out) has no exit code.
+        const status = signal ? `was stopped by ${signal}` : `exited with ${code}`;
         reject(
-          Object.assign(new Error(stderrText || stdoutText || `${command} exited with ${code}`), {
+          Object.assign(new Error(stderrText || stdoutText || `${command} ${status}`), {
             stdout: stdoutText,
             stderr: stderrText,
+            signal,
           }),
         );
       }
     });
   });
 
-export type DuckDbProcessError = Error & { stdout?: string; stderr?: string };
+export type DuckDbProcessError = Error & { stdout?: string; stderr?: string; signal?: NodeJS.Signals | null };
 
 // Runs the DuckDB CLI without gtfs extension guidance (used for downloads, which need no extension).
 export const runDuckDbCommand = async (args: string[]) => {

@@ -91,12 +91,13 @@ gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
 - **Memory:** the CLI gets the validation's statements from the extension's `gtfs_validate_sql` and runs
   them one at a time, each committed on its own, so DuckDB frees each working table as soon as a statement
   replaces or empties it. Memory stays bounded and large feeds such as Paris (an 809 MB `stop_times.txt`)
-  validate. DuckDB spills what does not fit into a private temporary directory that is removed afterwards,
-  never into the current directory. `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `8GB`) and
+  validate. DuckDB spills what does not fit into a private temporary directory in the system's `TMPDIR`,
+  removed afterwards. `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `8GB`) and
   `GTFS_VIZ_DUCKDB_THREADS` change its memory limit (default: half the RAM, at most 4 GB) and threads
   (default: 2 at most; fewer use less memory), and `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` puts the spill on another
-  disk: very large feeds can need a few GiB of free disk for it. An out-of-memory or temp-space error names
-  these settings.
+  disk: very large feeds can need a few GiB of free disk for it. Set it where `TMPDIR` is in memory (a
+  tmpfs `/tmp` on some Linux systems), since spilling there saves no memory. An out-of-memory or temp-space
+  error names these settings, and so does a DuckDB the system stops when memory runs out.
 
 ## Dashboard
 

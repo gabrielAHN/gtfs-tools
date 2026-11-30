@@ -18,10 +18,11 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
   a time in a DuckDB session, each committed on its own, so DuckDB frees a working table as soon as a
   statement replaces or empties it: memory stays bounded and large feeds such as Paris validate. DuckDB
-  spills into a private temporary directory that is removed afterwards, also on Ctrl-C or SIGTERM, never
-  into the current directory, unless `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. An out-of-memory or
-  temp-space error names the memory limit and threads in use and how to change them
-  (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`, `GTFS_VIZ_DUCKDB_THREADS`, `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`).
+  spills into a private temporary directory in the system's `TMPDIR` that is removed afterwards, also on
+  Ctrl-C or SIGTERM, unless `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. An out-of-memory or temp-space
+  error, or a DuckDB the system stops when memory runs out, names the memory limit and threads in use and
+  how to change them (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`, `GTFS_VIZ_DUCKDB_THREADS`,
+  `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`).
 - Remote feeds download and authenticate as for `import`. A zip is read from a private temporary directory
   that is removed afterwards, also on Ctrl-C or SIGTERM. Validation never changes the imported dataset or
   the dashboard.

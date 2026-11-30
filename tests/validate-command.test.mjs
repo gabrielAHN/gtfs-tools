@@ -70,6 +70,8 @@ process.stdout.write(read(prefix + "_STDOUT"))
 process.stderr.write(read(prefix + "_STDERR"))
 // Not process.exit(): it can cut a large write to a pipe short.
 process.exitCode = Number(process.env[prefix + "_EXIT"] || 0)
+// FAKE_DUCKDB_SIGNAL: the run of the statements dies by this signal, as when the system stops it.
+if (kind === "run" && process.env.FAKE_DUCKDB_SIGNAL) process.kill(process.pid, process.env.FAKE_DUCKDB_SIGNAL)
 }
 `
 
@@ -132,7 +134,8 @@ const setup = async (t) => {
   }
   // What the fake DuckDB prints. The statements query answers `statements`; the run of the statements
   // prints the summary array, then the notices array (as `-json` does).
-  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
+  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, signal = "", statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
+    env.FAKE_DUCKDB_SIGNAL = signal
     await writeFile(stdoutFile, stdout ?? `${JSON.stringify(summary)}\n${JSON.stringify(notices)}\n`)
     await writeFile(stderrFile, stderr)
     await writeFile(statementsStdoutFile, statementsExit ? "" : duckDbJson(statements))
@@ -1042,26 +1045,55 @@ test("memory and temp-space errors name the memory limit and threads and how to 
     "Out of Memory Error: could not allocate block of size 256.0 KiB (2.9 GiB/3.0 GiB used)",
     'IO Error: failed to offload data block of size 256.0 KiB (2.9 GiB/3.0 GiB used). This limit was set by the \'max_temp_directory_size\' setting.',
     "Out of Memory Error: failed to allocate data of size 1.0 GiB",
+    // The spill disk filled up before max_temp_directory_size was reached.
+    'IO Error: Could not write file "/tmp/w/duckdb-temp/duckdb_temp_storage_S256K-0.tmp": No space left on device',
   ]) {
     await env.respond({ stdout: "", stderr: `${message}\n`, exit: 1 })
-    const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "1" })
+    const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "2" })
     assert.equal(result.code, 2, result.stderr)
     assert.equal(result.stdout, "")
     assert.ok(result.stderr.startsWith("Validation failed: feed.zip\n"), result.stderr)
     assert.ok(result.stderr.includes(message.split(" (")[0]), result.stderr)
     const hint = result.stderr.trimEnd().split("\n").at(-1)
     assert.match(hint, /memory_limit 3GB/, hint)
-    assert.match(hint, /\b1 thread\b/, hint)
+    assert.match(hint, /\b2 threads\b/, hint)
     for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_THREADS", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(hint.includes(name), `${name}: ${hint}`)
     assert.match(hint, /GiB of free disk/, hint)
     assert.deepEqual(await readdir(env.tmp), [])
   }
+  // With one thread already, the hint does not suggest fewer threads.
+  await env.respond({ stdout: "", stderr: "Out of Memory Error: could not allocate block of size 256.0 KiB\n", exit: 1 })
+  const single = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "1" })
+  assert.equal(single.code, 2, single.stderr)
+  const singleHint = single.stderr.trimEnd().split("\n").at(-1)
+  assert.match(singleHint, /memory_limit 3GB and 1 thread\b/, singleHint)
+  assert.doesNotMatch(singleHint, /GTFS_VIZ_DUCKDB_THREADS/, singleHint)
+  for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(singleHint.includes(name), `${name}: ${singleHint}`)
   // The hint is added after redaction-safe text: escape sequences in DuckDB's message never reach the terminal.
   await env.respond({ stdout: "", stderr: "Out of Memory Error: \u001b[31mcould not allocate\u001b[0m\n", exit: 1 })
   const escaped = await env.cli("validate", zipPath)
   assert.equal(escaped.code, 2)
   assert.doesNotMatch(escaped.stderr, /\u001b/)
   assert.match(escaped.stderr, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/)
+})
+
+test("a DuckDB the system stops with a signal names the signal and how to use less memory", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  // A process the system or a memory guard kills prints nothing and leaves no exit code.
+  await env.respond({ stdout: "", signal: "SIGKILL" })
+  const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "2" })
+  assert.equal(result.code, 2, result.stderr)
+  assert.equal(result.stdout, "")
+  assert.ok(result.stderr.startsWith("Validation failed: feed.zip\n"), result.stderr)
+  assert.doesNotMatch(result.stderr, /exited with null/, result.stderr)
+  const hint = result.stderr.trimEnd().split("\n").at(-1)
+  assert.match(hint, /^DuckDB was stopped by SIGKILL\b/, hint)
+  assert.match(hint, /memory_limit 3GB and 2 threads/, hint)
+  // More memory would not help: a lower limit makes DuckDB spill sooner, and fewer threads use less.
+  assert.match(hint, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower/, hint)
+  assert.match(hint, /GTFS_VIZ_DUCKDB_THREADS to 1/, hint)
+  assert.deepEqual(await readdir(env.tmp), [])
 })
 
 test("usage errors exit 2 without running DuckDB", async (t) => {
