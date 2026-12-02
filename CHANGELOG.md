@@ -4,7 +4,7 @@ All notable changes to GTFS Tools (`@gabrielahn/gtfs-tools`) are documented in t
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version lists its changes under Added,
 Changed, Removed, Fixed and Security, and its GitHub release notes are that section.
 
-## [Unreleased]
+## [1.6.0] - 2026-12-02
 
 ### Added
 - `validate <feed.zip|directory|https://…|s3://…|r2://…>` validates a feed with the gtfs DuckDB extension's
@@ -245,6 +245,7 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - Imported datasets expire after 7 days; the dashboard server exits after 30 minutes without activity.
 - Importing a new feed stops a running dashboard session.
 
+[1.6.0]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.6.0
 [1.5.5]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.5
 [1.5.4]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.4
 [1.5.3]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.3

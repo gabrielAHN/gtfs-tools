@@ -4,7 +4,7 @@ description: Import and validate GTFS transit feeds, query station/stop/pathway/
 license: MIT
 metadata:
   author: gabrielahn
-  version: "1.5.5"
+  version: "1.6.0"
   repository: gabrielAHN/gtfs-tools
 ---
 
