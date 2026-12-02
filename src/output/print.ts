@@ -138,7 +138,9 @@ const commandHelp: Record<string, string> = {
   memory stays bounded, and DuckDB spills to a private temporary directory that
   is removed afterwards. Very large feeds can need more memory or spill space:
   GTFS_VIZ_DUCKDB_MEMORY_LIMIT, GTFS_VIZ_DUCKDB_THREADS and
-  GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change them (${CLI} help lists them).
+  GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change them (${CLI} help lists them). A
+  relative GTFS_VIZ_DUCKDB_TEMP_DIRECTORY resolves against the current
+  directory, and DuckDB's spill files can stay there after a failed run.
 
   Arguments (one is required):
     <feed.zip>        Path to a local GTFS zip file

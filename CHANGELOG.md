@@ -17,12 +17,16 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   needs the gtfs extension 1.1.0 or later and says how to update an older one; it never updates it itself.
 - `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
   a time in a DuckDB session, each committed on its own, so DuckDB frees a working table as soon as a
-  statement replaces or empties it: memory stays bounded and large feeds such as Paris validate. DuckDB
-  spills into a private temporary directory in the system's `TMPDIR` that is removed afterwards, also on
-  Ctrl-C or SIGTERM, unless `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. An out-of-memory or temp-space
-  error, or a DuckDB the system stops when memory runs out, names the memory limit and threads in use and
-  how to change them (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`, `GTFS_VIZ_DUCKDB_THREADS`,
-  `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`).
+  statement replaces or empties it: memory stays bounded. Paris (an 809 MB `stop_times.txt`) validated in
+  17 s with a 4.3 GiB peak on a 16 GiB Apple M4 at the defaults (4096MB, 2 threads); a machine with less
+  RAM gets a lower default limit and spills more. DuckDB spills into a private temporary directory in the
+  system's `TMPDIR` that is removed afterwards, also on Ctrl-C or SIGTERM, unless
+  `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. A relative `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` resolves
+  against the current directory, and DuckDB's spill files can stay there after a failed run. An
+  out-of-memory or temp-space error, or a DuckDB the system stops with SIGKILL (as when memory runs out),
+  names the memory limit and threads in use and how to change them (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`,
+  `GTFS_VIZ_DUCKDB_THREADS`, `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`). A DuckDB that crashes with another signal
+  keeps its own error message, followed by the signal's name.
 - Remote feeds download and authenticate as for `import`. A zip is read from a private temporary directory
   that is removed afterwards, also on Ctrl-C or SIGTERM. Validation never changes the imported dataset or
   the dashboard.
