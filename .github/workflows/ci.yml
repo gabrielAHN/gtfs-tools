@@ -69,19 +69,12 @@ jobs:
           '
 
   extension-integration:
-    name: DuckDB integration (gtfs extension)
+    name: DuckDB integration (community gtfs)
     needs: build
     runs-on: ubuntu-24.04
     env:
       DUCKDB_BIN: ${{ github.workspace }}/build/duckdb-cli/duckdb
       AWS_EC2_METADATA_DISABLED: 'true'
-      # gtfs-tools validate needs gtfs_validate_sql (gtfs 1.1.0). While the community repository serves an
-      # older gtfs, the tests use this CI build of gabrielAHN/gtfs-duckdb: its run, its commit and the
-      # sha256 of its linux_amd64 extension. Remove these three and the fallback below once community gtfs
-      # has gtfs_validate_sql.
-      GTFS_DUCKDB_RUN: '46576953445'
-      GTFS_DUCKDB_COMMIT: 9f3f4e66c395c249f26484af141dcee014f60b89
-      GTFS_DUCKDB_SHA256: 82826e66063e6a47e2087c028a245509f5f4216081679a0666ff3688ac349633
     steps:
       # No token stays in .git/config while npm ci runs dependency install scripts. The gtfs-viz submodule
       # holds the web app the dashboard is built from.
@@ -107,37 +100,14 @@ jobs:
           "$DUCKDB_BIN" :memory: -c "SET extension_directories=['$GITHUB_WORKSPACE/build/deps']; INSTALL spatial; INSTALL httpfs; INSTALL aws; SELECT version(); PRAGMA platform;"
           "$DUCKDB_BIN" :memory: -c "SET extension_directories=['$GITHUB_WORKSPACE/build/gtfs']; INSTALL gtfs FROM community; SELECT extension_name, extension_version, installed_from FROM duckdb_extensions() WHERE extension_name = 'gtfs';"
           echo "GTFS_DEPENDENCY_CACHE=$GITHUB_WORKSPACE/build/deps" >> "$GITHUB_ENV"
+          echo "GTFS_EXTENSION=$GITHUB_WORKSPACE/build/gtfs/v2.0.0/linux_amd64/gtfs.duckdb_extension" >> "$GITHUB_ENV"
           test -f "$GITHUB_WORKSPACE/build/gtfs/v2.0.0/linux_amd64/gtfs.duckdb_extension"
-
-      # The community gtfs when it has gtfs_validate_sql; until then the gtfs-duckdb build pinned above. That
-      # run must be a successful build of that commit and the extension must have that sha256. The tests load
-      # either one unsigned from a loopback repository, as they load any test artifact.
-      - name: Choose the gtfs extension for the tests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          community="$GITHUB_WORKSPACE/build/gtfs/v2.0.0/linux_amd64/gtfs.duckdb_extension"
-          has_validate=$("$DUCKDB_BIN" -noheader -list :memory: -c "SET extension_directories=['$GITHUB_WORKSPACE/build/gtfs']; LOAD gtfs; SELECT count(*) > 0 FROM duckdb_functions() WHERE function_name = 'gtfs_validate_sql';")
-          if [ "$has_validate" = "true" ]; then
-            echo "Community gtfs has gtfs_validate_sql; the tests use it."
-            echo "GTFS_EXTENSION=$community" >> "$GITHUB_ENV"
-            exit 0
-          fi
-          run_state=$(gh api "repos/gabrielAHN/gtfs-duckdb/actions/runs/$GTFS_DUCKDB_RUN" --jq '.head_sha + " " + .conclusion')
-          if [ "$run_state" != "$GTFS_DUCKDB_COMMIT success" ]; then
-            echo "::error::gabrielAHN/gtfs-duckdb run $GTFS_DUCKDB_RUN is '$run_state', not a successful build of $GTFS_DUCKDB_COMMIT"
-            exit 1
-          fi
-          gh run download "$GTFS_DUCKDB_RUN" --repo gabrielAHN/gtfs-duckdb --name gtfs-v2.0.0-extension-linux_amd64 --dir build/gtfs-validation
-          echo "$GTFS_DUCKDB_SHA256  build/gtfs-validation/gtfs.duckdb_extension" | sha256sum -c -
-          echo "GTFS_EXTENSION=$GITHUB_WORKSPACE/build/gtfs-validation/gtfs.duckdb_extension" >> "$GITHUB_ENV"
-          echo "::warning::Community gtfs has no gtfs_validate_sql yet, so the tests use gabrielAHN/gtfs-duckdb ${GTFS_DUCKDB_COMMIT:0:7} (CI run $GTFS_DUCKDB_RUN). gtfs-tools validate needs gtfs 1.1.0 in the community repository before it is released."
 
       - run: npm ci
       # The tests need the CLI bundle (dist/index.js), not the dashboard.
       - run: npm run build:cli
 
-      - name: Tests with the gtfs extension (0 skipped)
+      - name: Tests with the community gtfs extension (0 skipped)
         run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/tests.tap" tests/*.test.mjs
           grep -E '^# (tests|pass|fail|skipped|skip) ' "$RUNNER_TEMP/tests.tap"
