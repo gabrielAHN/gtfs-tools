@@ -5,7 +5,7 @@
 // validate.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
@@ -67,11 +67,12 @@ if (kind === "run" && process.env.FAKE_DUCKDB_HANG) setInterval(() => {}, 1000)
 else {
 const read = (name) => (process.env[name] ? readFileSync(process.env[name], "utf8") : "")
 process.stdout.write(read(prefix + "_STDOUT"))
-process.stderr.write(read(prefix + "_STDERR"))
 // Not process.exit(): it can cut a large write to a pipe short.
 process.exitCode = Number(process.env[prefix + "_EXIT"] || 0)
-// FAKE_DUCKDB_SIGNAL: the run of the statements dies by this signal, as when the system stops it.
-if (kind === "run" && process.env.FAKE_DUCKDB_SIGNAL) process.kill(process.pid, process.env.FAKE_DUCKDB_SIGNAL)
+// FAKE_DUCKDB_SIGNAL / FAKE_STATEMENTS_SIGNAL: the run of the statements / the listing dies by this signal,
+// as when the system stops it, once its stderr is written.
+const signal = process.env[prefix + "_SIGNAL"]
+process.stderr.write(read(prefix + "_STDERR"), () => { if (signal) process.kill(process.pid, signal) })
 }
 `
 
@@ -134,8 +135,9 @@ const setup = async (t) => {
   }
   // What the fake DuckDB prints. The statements query answers `statements`; the run of the statements
   // prints the summary array, then the notices array (as `-json` does).
-  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, signal = "", statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
+  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, signal = "", statementsSignal = "", statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
     env.FAKE_DUCKDB_SIGNAL = signal
+    env.FAKE_STATEMENTS_SIGNAL = statementsSignal
     await writeFile(stdoutFile, stdout ?? `${JSON.stringify(summary)}\n${JSON.stringify(notices)}\n`)
     await writeFile(stderrFile, stderr)
     await writeFile(statementsStdoutFile, statementsExit ? "" : duckDbJson(statements))
@@ -1094,6 +1096,48 @@ test("a DuckDB the system stops with a signal names the signal and how to use le
   assert.match(hint, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower/, hint)
   assert.match(hint, /GTFS_VIZ_DUCKDB_THREADS to 1/, hint)
   assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("a DuckDB that crashes with another signal keeps its own message and gets no memory advice", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  await env.respond({ stdout: "", stderr: "INTERNAL Error: assertion failed in statement 7\n", signal: "SIGABRT" })
+  const result = await env.cli("validate", zipPath)
+  assert.equal(result.code, 2, result.stderr)
+  assert.ok(result.stderr.startsWith("Validation failed: feed.zip\n"), result.stderr)
+  // DuckDB's own message stays, and the hint names the signal after it.
+  assert.match(result.stderr.trimEnd(), /\nINTERNAL Error: assertion failed in statement 7\nDuckDB crashed with SIGABRT\.$/, result.stderr)
+  assert.doesNotMatch(result.stderr, /memory|GTFS_VIZ_DUCKDB/i, result.stderr)
+  assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("the DuckDB that lists the statements, stopped by SIGKILL, gets the signal hint, not install guidance", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  // The wrapper's path holds "gtfs", and it prints nothing, so only the path could look like a gtfs error.
+  const wrapper = path.join(env.root, "gtfs-wrapper")
+  await mkdir(wrapper)
+  const fake = path.join(wrapper, "duckdb.mjs")
+  await copyFile(path.join(env.root, "fake-duckdb.mjs"), fake)
+  await env.respond({ statementsSignal: "SIGKILL", statementsExit: 0 })
+  const result = await env.cli("validate", zipPath, { DUCKDB_BIN: fake, GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "2" })
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /DuckDB was stopped by SIGKILL while it ran with memory_limit 3GB and 2 threads/, result.stderr)
+  assert.doesNotMatch(result.stderr, /gtfs execution failed|installs from/, result.stderr)
+})
+
+test("a failing DuckDB whose path holds gtfs, with no gtfs error on stderr, gets no repository guidance", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  const wrapper = path.join(env.root, "gtfs-wrapper")
+  await mkdir(wrapper)
+  const fake = path.join(wrapper, "duckdb.mjs")
+  await copyFile(path.join(env.root, "fake-duckdb.mjs"), fake)
+  await env.respond({ statementsExit: 1, statementsStderr: "Error: something else failed\n" })
+  const result = await env.cli("validate", zipPath, { DUCKDB_BIN: fake })
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /something else failed/, result.stderr)
+  assert.doesNotMatch(result.stderr, /gtfs execution failed|installs from|repository/i, result.stderr)
 })
 
 test("usage errors exit 2 without running DuckDB", async (t) => {

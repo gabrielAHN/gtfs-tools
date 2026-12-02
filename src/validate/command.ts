@@ -98,19 +98,25 @@ const runSettings = () =>
 const memoryHint = () =>
   `DuckDB ran out of memory or temporary disk space with ${runSettings()}: set GTFS_VIZ_DUCKDB_MEMORY_LIMIT (such as 8GB) to give it more memory, ${duckDbThreads === 1 ? "" : "GTFS_VIZ_DUCKDB_THREADS (such as 1) to use less, "}or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space (DuckDB's spill can need a few GiB of free disk for very large feeds).`;
 
-// The system (or a memory guard) stops a process that takes too much memory with a signal. DuckDB can use
-// somewhat more than memory_limit, so a lower limit, which makes it spill sooner, is what helps then.
+// SIGKILL is how the system (or a memory guard) stops a process that takes too much memory. DuckDB can use
+// somewhat more than memory_limit, so a lower limit, which makes it spill sooner, is what helps then. Any
+// other signal is a crash (such as SIGABRT or SIGSEGV), which memory settings do not explain.
 const signalHint = (signal: string) =>
-  `DuckDB was stopped by ${signal} while it ran with ${runSettings()}. The system stops a process this way when memory runs out: free some memory, or set GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower (such as 2GB) so that DuckDB spills to disk sooner${duckDbThreads === 1 ? "" : " and GTFS_VIZ_DUCKDB_THREADS to 1"}.`;
+  signal === "SIGKILL"
+    ? `DuckDB was stopped by SIGKILL while it ran with ${runSettings()}. The system stops a process this way when memory runs out: free some memory, or set GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower (such as 2GB) so that DuckDB spills to disk sooner${duckDbThreads === 1 ? "" : " and GTFS_VIZ_DUCKDB_THREADS to 1"}.`
+    : `DuckDB crashed with ${signal}.`;
 
 // A DuckDB failure, with the guidance for an extension too old to validate, a run out of memory or a
-// DuckDB the system stopped.
+// DuckDB the system stopped. A crash keeps DuckDB's own stderr, with the hint after it.
 const explainDuckDbFailure = (error: unknown, repository: string) => {
   if (!(error instanceof Error)) return error;
   if (MISSING_FUNCTION.test(error.message)) return tooOldExtension(repository, error);
   if (MEMORY_ERROR.test(error.message)) return new Error(`${error.message.trimEnd()}\n${memoryHint()}`, { cause: error });
-  const { signal } = error as DuckDbProcessError;
-  if (signal) return new Error(signalHint(signal), { cause: error });
+  const { signal, stderr } = error as DuckDbProcessError;
+  if (signal) {
+    const own = (stderr ?? "").trimEnd();
+    return new Error(own ? `${own}\n${signalHint(signal)}` : signalHint(signal), { cause: error });
+  }
   return error;
 };
 

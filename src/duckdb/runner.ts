@@ -135,8 +135,10 @@ export const runDuckDb = async (args: string[], repository = process.env.GTFS_EX
   try {
     return await runDuckDbCommand(args);
   } catch (error) {
-    const processError = error as Error;
-    if (!/gtfs/i.test(processError.message)) throw error;
+    const processError = error as DuckDbProcessError;
+    // A DuckDB stopped by a signal keeps its error (and signal) for the caller's hint. The install guidance
+    // is chosen from DuckDB's own stderr, never from a message that can hold the DUCKDB_BIN path.
+    if (processError.signal || !/gtfs/i.test(processError.stderr ?? "")) throw error;
     throw new Error(`gtfs execution failed: ${processError.message}. ${gtfsGuidance(processError.message, repository)}`, { cause: error });
   }
 };
