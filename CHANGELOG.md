@@ -38,6 +38,11 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   refused; one whose path has `*`, `?` or `[`, which DuckDB reads as a file pattern, is validated through
   links in a temporary directory.
 
+### Changed
+- The bundled dashboard is built from a newer GTFS Viz. Validation in the browser (the Validation status
+  page, and the report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no
+  Validation status item, and `validate` validates a feed from the command line.
+
 ### Fixed
 - `import` reads a local zip whose name has `*`, `?` or `[` itself. `unzip` read such a name as a pattern of
   zip names, so `feed[1].zip` read `feed1.zip`, and `feed*.zip` read every zip it matched, one after the
