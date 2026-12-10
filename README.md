@@ -93,7 +93,7 @@ gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
   replaces or empties it, and memory stays bounded: Paris (an 809 MB `stop_times.txt`) validated in 17 s
   with a 4.3 GiB peak on a 16 GiB Apple M4 with a 4096MB memory limit and 2 threads. DuckDB spills what does not
   fit into a private temporary directory in the system's `TMPDIR`, removed afterwards.
-  `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `8GB`) and `GTFS_VIZ_DUCKDB_THREADS` change its memory limit
+  `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `4GB`) and `GTFS_VIZ_DUCKDB_THREADS` change its memory limit
   (default: DuckDB's own default memory limit, 80% of RAM) and threads (default: 2 at most; fewer use less
   memory), and
   `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` puts the spill on another disk: very large feeds can need a few GiB of
