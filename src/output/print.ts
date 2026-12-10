@@ -139,9 +139,10 @@ const commandHelp: Record<string, string> = {
   is removed afterwards. DuckDB uses its own default memory limit (80% of RAM)
   unless GTFS_VIZ_DUCKDB_MEMORY_LIMIT sets one. On a machine shared with other
   heavy processes, set a lower GTFS_VIZ_DUCKDB_MEMORY_LIMIT.
-  Very large feeds can need more memory or spill space:
-  GTFS_VIZ_DUCKDB_MEMORY_LIMIT, GTFS_VIZ_DUCKDB_THREADS and
-  GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change them (${CLI} help lists them). A
+  Very large feeds can need more free disk for the spill or fewer threads; with
+  a limit you set, a higher limit. GTFS_VIZ_DUCKDB_MEMORY_LIMIT,
+  GTFS_VIZ_DUCKDB_THREADS and GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change these
+  (${CLI} help lists them). A
   relative GTFS_VIZ_DUCKDB_TEMP_DIRECTORY resolves against the current
   directory, and DuckDB's spill files can stay there after a failed run.
 

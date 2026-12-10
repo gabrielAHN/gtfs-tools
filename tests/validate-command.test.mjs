@@ -1115,21 +1115,21 @@ test("without GTFS_VIZ_DUCKDB_MEMORY_LIMIT the hints name DuckDB's default memor
     assert.doesNotMatch(memoryHint, /memory_limit \d|4 ?GB|cap/i, memoryHint)
     // DuckDB already has most of the RAM, so an example such as 8GB would lower the limit: no advice to raise it.
     assert.doesNotMatch(memoryHint, /8GB|more memory|raise/i, memoryHint)
-    assert.match(memoryHint, /^DuckDB ran out of memory or temporary disk space with DuckDB's default memory limit \(80% of RAM\) and 2 threads: it already has most of the RAM, so set GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space/, memoryHint)
+    assert.match(memoryHint, /^DuckDB ran out of memory or temporary disk space with DuckDB's default memory limit \(80% of RAM\) and 2 threads: it already has most of the RAM, so set GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or set GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space/, memoryHint)
 
     await env.respond({ stdout: "", signal: "SIGKILL" })
     const killed = await env.cli("validate", zipPath, { ...extra, GTFS_VIZ_DUCKDB_THREADS: "2" })
     assert.equal(killed.code, 2, killed.stderr)
     const killedHint = killed.stderr.trimEnd().split("\n").at(-1)
     assert.match(killedHint, /^DuckDB was stopped by SIGKILL while it ran with DuckDB's default memory limit \(80% of RAM\) and 2 threads\./, killedHint)
-    assert.match(killedHint, /set GTFS_VIZ_DUCKDB_MEMORY_LIMIT \(such as 4GB\) so that DuckDB spills to disk sooner and GTFS_VIZ_DUCKDB_THREADS to 1\.$/, killedHint)
+    assert.match(killedHint, /set GTFS_VIZ_DUCKDB_MEMORY_LIMIT below DuckDB's default \(such as 4GB on a 16 GB machine\) so that DuckDB spills to disk sooner and GTFS_VIZ_DUCKDB_THREADS to 1\.$/, killedHint)
     assert.doesNotMatch(killedHint, /2GB/, killedHint)
   }
   // With one thread already, neither hint suggests fewer threads.
   await env.respond({ stdout: "", stderr: "Out of Memory Error: could not allocate block of size 256.0 KiB\n", exit: 1 })
   const single = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_THREADS: "1" })
   const singleHint = single.stderr.trimEnd().split("\n").at(-1)
-  assert.match(singleHint, /default memory limit \(80% of RAM\) and 1 thread: .*GTFS_VIZ_DUCKDB_TEMP_DIRECTORY/, singleHint)
+  assert.match(singleHint, /default memory limit \(80% of RAM\) and 1 thread: it already has most of the RAM, so set GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill/, singleHint)
   assert.doesNotMatch(singleHint, /GTFS_VIZ_DUCKDB_THREADS|8GB/, singleHint)
 })
 
@@ -1140,7 +1140,7 @@ test("with GTFS_VIZ_DUCKDB_MEMORY_LIMIT set, the out-of-memory hint names it and
   const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "2" })
   assert.equal(result.code, 2, result.stderr)
   const hint = result.stderr.trimEnd().split("\n").at(-1)
-  assert.match(hint, /^DuckDB ran out of memory or temporary disk space with memory_limit 3GB and 2 threads: raise GTFS_VIZ_DUCKDB_MEMORY_LIMIT above 3GB to give it more memory, GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill/, hint)
+  assert.match(hint, /^DuckDB ran out of memory or temporary disk space with memory_limit 3GB and 2 threads: raise GTFS_VIZ_DUCKDB_MEMORY_LIMIT above 3GB to give it more memory, set GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or set GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill/, hint)
   assert.doesNotMatch(hint, /8GB|default memory limit/, hint)
 })
 
@@ -1226,6 +1226,9 @@ test("help documents validate, its sources, formats and exit codes", async (t) =
     const flat = help.stdout.replace(/\s+/g, " ")
     assert.match(flat, /its own default memory limit \(80% of RAM\) unless GTFS_VIZ_DUCKDB_MEMORY_LIMIT sets one/, flat)
     assert.match(flat, /machine shared with other heavy processes, set a lower GTFS_VIZ_DUCKDB_MEMORY_LIMIT/, flat)
+    // At the default, a very large feed needs spill space or fewer threads, not more memory.
+    assert.match(flat, /Very large feeds can need more free disk for the spill or fewer threads; with a limit you set, a higher limit\./, flat)
+    assert.doesNotMatch(flat, /need more memory/, flat)
   }
   const general = await env.cli("help")
   assert.ok(general.stdout.includes("validate <feed.zip|directory|https://…|s3://…|r2://…>"), general.stdout)
