@@ -91,15 +91,17 @@ gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
 - **Memory:** the CLI gets the validation's statements from the extension's `gtfs_validate_sql` and runs
   them one at a time, each committed on its own, so DuckDB frees each working table as soon as a statement
   replaces or empties it, and memory stays bounded: Paris (an 809 MB `stop_times.txt`) validated in 17 s
-  with a 4.3 GiB peak on a 16 GiB Apple M4 at the defaults (4096MB, 2 threads). DuckDB spills what does not
+  with a 4.3 GiB peak on a 16 GiB Apple M4 with a 4096MB memory limit and 2 threads. DuckDB spills what does not
   fit into a private temporary directory in the system's `TMPDIR`, removed afterwards.
   `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `8GB`) and `GTFS_VIZ_DUCKDB_THREADS` change its memory limit
-  (default: half the RAM, at most 4 GB) and threads (default: 2 at most; fewer use less memory), and
+  (default: DuckDB's own default memory limit, 80% of RAM) and threads (default: 2 at most; fewer use less
+  memory), and
   `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` puts the spill on another disk: very large feeds can need a few GiB of
   free disk for it, more on a machine with less RAM, whose default limit is lower. A relative
   `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` resolves against the current directory, and DuckDB's spill files can stay
   there after a failed run. Set it where `TMPDIR` is in memory (a tmpfs `/tmp` on some Linux systems), since
-  spilling there saves no memory. An out-of-memory or temp-space error names these settings, and so does a
+  spilling there saves no memory. On a machine shared with other heavy processes, set a lower
+  `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` so that DuckDB spills sooner. An out-of-memory or temp-space error names these settings, and so does a
   DuckDB the system stops with SIGKILL, as it does when memory runs out. A DuckDB that crashes with another
   signal keeps its own error message, followed by the signal's name.
 

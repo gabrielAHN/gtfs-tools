@@ -49,3 +49,20 @@ test("the docs say validation runs its statements one at a time, where DuckDB sp
     assert.doesNotMatch(await read(doc), /gtfs_validate` pragma/, doc)
   }
 })
+
+test("the docs give DuckDB's own default memory limit, not the old cap of half the RAM and 4 GB", async () => {
+  // Older CHANGELOG sections keep the history (the cap came in an earlier release); only 1.6.0 is checked.
+  const changelog = await readFile(new URL("../CHANGELOG.md", import.meta.url), "utf8")
+  const release = (/^## \[1\.6\.0\][^\n]*\n([\s\S]*?)(?=^## \[)/m.exec(changelog)?.[1] ?? "").replace(/\s+/g, " ")
+  const docs = {
+    "README.md": await read("../README.md"),
+    "SKILL.md": await read("../skills/gtfs-tools/SKILL.md"),
+    "commands.md": await read("../skills/gtfs-tools/references/commands.md"),
+    "CHANGELOG.md 1.6.0": release,
+  }
+  assert.ok(release.length > 0, "CHANGELOG.md has a 1.6.0 section")
+  for (const [name, text] of Object.entries(docs)) {
+    assert.doesNotMatch(text, /half the RAM, at most 4 GB|capped at 4 GB|host-aware memory|at the defaults \(4096MB/, name)
+    assert.match(text, /DuckDB's own default memory limit[ ,(]*80% of (?:the )?RAM/, name)
+  }
+})

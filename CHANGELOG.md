@@ -18,7 +18,7 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
   a time in a DuckDB session, each committed on its own, so DuckDB frees a working table as soon as a
   statement replaces or empties it: memory stays bounded. Paris (an 809 MB `stop_times.txt`) validated in
-  17 s with a 4.3 GiB peak on a 16 GiB Apple M4 at the defaults (4096MB, 2 threads); a machine with less
+  17 s with a 4.3 GiB peak on a 16 GiB Apple M4 with a 4096MB memory limit and 2 threads; a machine with less
   RAM gets a lower default limit and spills more. DuckDB spills into a private temporary directory in the
   system's `TMPDIR` that is removed afterwards, also on Ctrl-C or SIGTERM, unless
   `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. A relative `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` resolves
@@ -42,6 +42,11 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - The bundled dashboard is built from a newer GTFS Viz. Validation in the browser (the Validation status
   page, and the report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no
   Validation status item, and `validate` validates a feed from the command line.
+- DuckDB sessions (`import`, the dashboard and `validate`) use DuckDB's own default memory limit (80% of the
+  RAM it detects, container limits included) instead of half the RAM capped at 4 GB.
+  `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` still sets a limit, and the out-of-memory and SIGKILL messages name the
+  limit in force. On a machine shared with other heavy processes, set a lower limit so that DuckDB spills
+  sooner.
 
 ### Fixed
 - `import` reads a local zip whose name has `*`, `?` or `[` itself. `unzip` read such a name as a pattern of
