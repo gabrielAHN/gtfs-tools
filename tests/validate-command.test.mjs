@@ -1222,6 +1222,10 @@ test("help documents validate, its sources, formats and exit codes", async (t) =
     assert.match(help.stdout, /gtfs_validate_sql/)
     assert.match(help.stdout, /one at a time/)
     assert.match(help.stdout, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/)
+    // The default is conditional, and a shared machine should lower it.
+    const flat = help.stdout.replace(/\s+/g, " ")
+    assert.match(flat, /its own default memory limit \(80% of RAM\) unless GTFS_VIZ_DUCKDB_MEMORY_LIMIT sets one/, flat)
+    assert.match(flat, /machine shared with other heavy processes, set a lower GTFS_VIZ_DUCKDB_MEMORY_LIMIT/, flat)
   }
   const general = await env.cli("help")
   assert.ok(general.stdout.includes("validate <feed.zip|directory|https://…|s3://…|r2://…>"), general.stdout)
