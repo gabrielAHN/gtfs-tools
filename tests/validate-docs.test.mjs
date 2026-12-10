@@ -61,8 +61,11 @@ test("the docs give DuckDB's own default memory limit, not the old cap of half t
     "CHANGELOG.md 1.6.0": release,
   }
   assert.ok(release.length > 0, "CHANGELOG.md has a 1.6.0 section")
+  const oldDefault = /half the RAM, at most 4 GB|capped at 4 GB|host-aware memory|at the defaults \(4096MB/
+  // The changelog names the old cap when it says what changed; it must not give it as the default.
+  const oldDefaultInChangelog = /default: half the RAM|at the defaults \(4096MB/
   for (const [name, text] of Object.entries(docs)) {
-    assert.doesNotMatch(text, /half the RAM, at most 4 GB|capped at 4 GB|host-aware memory|at the defaults \(4096MB/, name)
+    assert.doesNotMatch(text, name === "CHANGELOG.md 1.6.0" ? oldDefaultInChangelog : oldDefault, name)
     assert.match(text, /DuckDB's own default memory limit[ ,(]*80% of (?:the )?RAM/, name)
   }
 })
