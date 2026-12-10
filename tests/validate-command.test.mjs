@@ -128,6 +128,9 @@ const setup = async (t) => {
   const env = { ...process.env, HOME: home, TMPDIR: tmp, DUCKDB_BIN: fake, FAKE_DUCKDB_LOG: log }
   delete env.AI_AGENT
   delete env.GTFS_EXTENSION_REPOSITORY
+  // The memory and thread defaults must not come from the developer's shell; tests that need a value pass it.
+  delete env.GTFS_VIZ_DUCKDB_MEMORY_LIMIT
+  delete env.GTFS_VIZ_DUCKDB_THREADS
   // A trailing object argument overrides environment variables for that run.
   const cli = (...args) => {
     const overrides = typeof args.at(-1) === "object" ? args.pop() : {}
