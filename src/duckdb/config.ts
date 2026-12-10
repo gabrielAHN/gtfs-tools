@@ -4,9 +4,6 @@ const memoryLimitPattern = /^\d+(?:\.\d+)?\s*(?:B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)$/
 const cpuCount = Math.max(1, os.cpus().length);
 const configuredThreads = Number.parseInt(process.env.GTFS_VIZ_DUCKDB_THREADS || "", 10);
 const defaultThreads = Math.max(1, Math.min(2, cpuCount - 1));
-const totalMemoryMb = Math.floor(os.totalmem() / (1024 * 1024));
-const boundedMemoryMb = Math.min(4096, Math.max(512, Math.floor(totalMemoryMb * 0.5)));
-const defaultMemoryMb = Math.max(512, Math.floor(boundedMemoryMb / 128) * 128);
 const configuredMemoryLimit = process.env.GTFS_VIZ_DUCKDB_MEMORY_LIMIT?.trim();
 
 export const duckDbThreads =
@@ -14,10 +11,10 @@ export const duckDbThreads =
     ? Math.min(configuredThreads, cpuCount)
     : defaultThreads;
 
-export const duckDbMemoryLimit =
-  configuredMemoryLimit && memoryLimitPattern.test(configuredMemoryLimit)
-    ? configuredMemoryLimit
-    : `${defaultMemoryMb}MB`;
+// Set only from a valid GTFS_VIZ_DUCKDB_MEMORY_LIMIT. Otherwise there is no limit of ours: DuckDB's own
+// default applies (80% of the RAM it detects, container limits included).
+export const duckDbMemoryLimit: string | undefined =
+  configuredMemoryLimit && memoryLimitPattern.test(configuredMemoryLimit) ? configuredMemoryLimit : undefined;
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
@@ -29,7 +26,7 @@ export const buildDuckDbSessionSql = (dbPath?: string, defaultTempDirectory?: st
   return (
     [
       `SET threads = ${duckDbThreads}`,
-      `SET memory_limit = ${sqlString(duckDbMemoryLimit)}`,
+      ...(duckDbMemoryLimit ? [`SET memory_limit = ${sqlString(duckDbMemoryLimit)}`] : []),
       "SET preserve_insertion_order = false",
       ...(tempDirectory ? [`SET temp_directory = ${sqlString(tempDirectory)}`] : []),
     ].join(";\n") + ";"

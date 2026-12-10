@@ -227,7 +227,7 @@ test("a directory source gets its statements from gtfs_validate_sql, then runs t
   assert.deepEqual(runStatements.argv.slice(runStatements.argv.indexOf("-f") - 1, runStatements.argv.indexOf("-f")), [":memory:"])
   assert.ok(!runStatements.argv.includes("-c"), runStatements.argv.join(" "))
   assert.deepEqual(sessionSettings(runStatements.script), sessionSettings(query.sql))
-  assert.match(sessionSettings(query.sql).join("\n"), /^SET threads = \d+;\nSET memory_limit = '[^']+';\nSET preserve_insertion_order = false;\nSET temp_directory = '[^']+';$/)
+  assert.match(sessionSettings(query.sql).join("\n"), /^SET threads = \d+;\nSET preserve_insertion_order = false;\nSET temp_directory = '[^']+';$/)
   for (const { sql } of STATEMENTS) assert.ok(runStatements.script.includes(sql), sql)
   // The table prints only the summary, so it does not fetch the notices; json and csv do, after the last statement.
   assert.doesNotMatch(runStatements.script, /gtfs_validation_notices/)
@@ -1098,6 +1098,29 @@ test("a DuckDB the system stops with a signal names the signal and how to use le
   assert.deepEqual(await readdir(env.tmp), [])
 })
 
+test("without GTFS_VIZ_DUCKDB_MEMORY_LIMIT the hints name DuckDB's default memory limit; an invalid value counts as unset", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  for (const limit of [undefined, "lots"]) {
+    const extra = limit === undefined ? {} : { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: limit }
+    await env.respond({ stdout: "", stderr: "Out of Memory Error: could not allocate block of size 256.0 KiB\n", exit: 1 })
+    const memory = await env.cli("validate", zipPath, { ...extra, GTFS_VIZ_DUCKDB_THREADS: "2" })
+    assert.equal(memory.code, 2, memory.stderr)
+    const memoryHint = memory.stderr.trimEnd().split("\n").at(-1)
+    assert.match(memoryHint, /with DuckDB's default memory limit \(80% of RAM\) and 2 threads/, memoryHint)
+    assert.doesNotMatch(memoryHint, /memory_limit \d|4 ?GB|cap/i, memoryHint)
+    assert.match(memoryHint, /set GTFS_VIZ_DUCKDB_MEMORY_LIMIT \(such as 8GB\) to give it more memory/, memoryHint)
+
+    await env.respond({ stdout: "", signal: "SIGKILL" })
+    const killed = await env.cli("validate", zipPath, { ...extra, GTFS_VIZ_DUCKDB_THREADS: "2" })
+    assert.equal(killed.code, 2, killed.stderr)
+    const killedHint = killed.stderr.trimEnd().split("\n").at(-1)
+    assert.match(killedHint, /^DuckDB was stopped by SIGKILL while it ran with DuckDB's default memory limit \(80% of RAM\) and 2 threads\./, killedHint)
+    assert.match(killedHint, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower \(such as 2GB\)/, killedHint)
+    assert.match(killedHint, /GTFS_VIZ_DUCKDB_THREADS to 1/, killedHint)
+  }
+})
+
 test("a DuckDB that crashes with another signal keeps its own message and gets no memory advice", async (t) => {
   const env = await setup(t)
   const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
@@ -1179,6 +1202,9 @@ test("help documents validate, its sources, formats and exit codes", async (t) =
   }
   const general = await env.cli("help")
   assert.ok(general.stdout.includes("validate <feed.zip|directory|https://…|s3://…|r2://…>"), general.stdout)
+  // The memory default is DuckDB's own (80% of RAM), overridable; no "cap" wording.
+  assert.match(general.stdout, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT +Override DuckDB's default memory limit \(80% of RAM\)/, general.stdout)
+  assert.doesNotMatch(general.stdout, /host-aware|memory cap/, general.stdout)
   const examples = await env.cli("examples")
   assert.match(examples.stdout, /gtfs-tools validate \.\/feed\.zip/)
 })

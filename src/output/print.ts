@@ -136,7 +136,8 @@ const commandHelp: Record<string, string> = {
 
   The statements of the extension's gtfs_validate_sql run one at a time, so
   memory stays bounded, and DuckDB spills to a private temporary directory that
-  is removed afterwards. Very large feeds can need more memory or spill space:
+  is removed afterwards. DuckDB uses its own default memory limit (80% of RAM).
+  Very large feeds can need more memory or spill space:
   GTFS_VIZ_DUCKDB_MEMORY_LIMIT, GTFS_VIZ_DUCKDB_THREADS and
   GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change them (${CLI} help lists them). A
   relative GTFS_VIZ_DUCKDB_TEMP_DIRECTORY resolves against the current
@@ -856,7 +857,7 @@ Version & Updates:
 
 DuckDB memory:
   GTFS_VIZ_DUCKDB_THREADS            Override the reduced worker count
-  GTFS_VIZ_DUCKDB_MEMORY_LIMIT       Override the host-aware memory cap
+  GTFS_VIZ_DUCKDB_MEMORY_LIMIT       Override DuckDB's default memory limit (80% of RAM)
   GTFS_VIZ_DUCKDB_TEMP_DIRECTORY     Override the persistent spill directory
 
 Help:

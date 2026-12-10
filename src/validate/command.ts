@@ -92,7 +92,7 @@ const tooOldExtension = (repository: string, cause: unknown) =>
 const MEMORY_ERROR = /Out of Memory Error|max_temp_directory_size|failed to offload|could not allocate|No space left on device/i;
 
 const runSettings = () =>
-  `memory_limit ${duckDbMemoryLimit} and ${duckDbThreads} thread${duckDbThreads === 1 ? "" : "s"}`;
+  `${duckDbMemoryLimit ? `memory_limit ${duckDbMemoryLimit}` : "DuckDB's default memory limit (80% of RAM)"} and ${duckDbThreads} thread${duckDbThreads === 1 ? "" : "s"}`;
 
 // Fewer threads use less memory; with one thread already, there is nothing to suggest.
 const memoryHint = () =>
