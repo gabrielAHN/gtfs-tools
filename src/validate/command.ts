@@ -94,16 +94,23 @@ const MEMORY_ERROR = /Out of Memory Error|max_temp_directory_size|failed to offl
 const runSettings = () =>
   `${duckDbMemoryLimit ? `memory_limit ${duckDbMemoryLimit}` : "DuckDB's default memory limit (80% of RAM)"} and ${duckDbThreads} thread${duckDbThreads === 1 ? "" : "s"}`;
 
-// Fewer threads use less memory; with one thread already, there is nothing to suggest.
-const memoryHint = () =>
-  `DuckDB ran out of memory or temporary disk space with ${runSettings()}: set GTFS_VIZ_DUCKDB_MEMORY_LIMIT (such as 8GB) to give it more memory, ${duckDbThreads === 1 ? "" : "GTFS_VIZ_DUCKDB_THREADS (such as 1) to use less, "}or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space (DuckDB's spill can need a few GiB of free disk for very large feeds).`;
+// Fewer threads use less memory; with one thread already, there is nothing to suggest. With no limit set,
+// DuckDB already has 80% of the RAM, so asking for more (such as 8GB) could lower it: the advice is fewer
+// threads and more spill space. Only an explicit limit is worth raising.
+const memoryHint = () => {
+  const threads = duckDbThreads === 1 ? "" : "GTFS_VIZ_DUCKDB_THREADS (such as 1) to use less, ";
+  const spill = "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space (DuckDB's spill can need a few GiB of free disk for very large feeds).";
+  return duckDbMemoryLimit
+    ? `DuckDB ran out of memory or temporary disk space with ${runSettings()}: raise GTFS_VIZ_DUCKDB_MEMORY_LIMIT above ${duckDbMemoryLimit} to give it more memory, ${threads}or ${spill}`
+    : `DuckDB ran out of memory or temporary disk space with ${runSettings()}: it already has most of the RAM, so set ${duckDbThreads === 1 ? "" : "GTFS_VIZ_DUCKDB_THREADS (such as 1) to use less, or "}${spill}`;
+};
 
 // SIGKILL is how the system (or a memory guard) stops a process that takes too much memory. DuckDB can use
 // somewhat more than memory_limit, so a lower limit, which makes it spill sooner, is what helps then. Any
 // other signal is a crash (such as SIGABRT or SIGSEGV), which memory settings do not explain.
 const signalHint = (signal: string) =>
   signal === "SIGKILL"
-    ? `DuckDB was stopped by SIGKILL while it ran with ${runSettings()}. The system stops a process this way when memory runs out: free some memory, or set GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower (such as 2GB) so that DuckDB spills to disk sooner${duckDbThreads === 1 ? "" : " and GTFS_VIZ_DUCKDB_THREADS to 1"}.`
+    ? `DuckDB was stopped by SIGKILL while it ran with ${runSettings()}. The system stops a process this way when memory runs out: free some memory, or set GTFS_VIZ_DUCKDB_MEMORY_LIMIT ${duckDbMemoryLimit ? "lower (such as 2GB)" : "(such as 4GB)"} so that DuckDB spills to disk sooner${duckDbThreads === 1 ? "" : " and GTFS_VIZ_DUCKDB_THREADS to 1"}.`
     : `DuckDB crashed with ${signal}.`;
 
 // A DuckDB failure, with the guidance for an extension too old to validate, a run out of memory or a

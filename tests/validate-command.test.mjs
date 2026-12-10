@@ -1079,7 +1079,8 @@ test("memory and temp-space errors name the memory limit and threads and how to 
   const escaped = await env.cli("validate", zipPath)
   assert.equal(escaped.code, 2)
   assert.doesNotMatch(escaped.stderr, /\u001b/)
-  assert.match(escaped.stderr, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT/)
+  // No limit is set here, so the hint names DuckDB's default and the other settings (not the limit).
+  assert.match(escaped.stderr, /default memory limit \(80% of RAM\)[^\n]*GTFS_VIZ_DUCKDB_TEMP_DIRECTORY/)
 })
 
 test("a DuckDB the system stops with a signal names the signal and how to use less memory", async (t) => {
@@ -1112,16 +1113,35 @@ test("without GTFS_VIZ_DUCKDB_MEMORY_LIMIT the hints name DuckDB's default memor
     const memoryHint = memory.stderr.trimEnd().split("\n").at(-1)
     assert.match(memoryHint, /with DuckDB's default memory limit \(80% of RAM\) and 2 threads/, memoryHint)
     assert.doesNotMatch(memoryHint, /memory_limit \d|4 ?GB|cap/i, memoryHint)
-    assert.match(memoryHint, /set GTFS_VIZ_DUCKDB_MEMORY_LIMIT \(such as 8GB\) to give it more memory/, memoryHint)
+    // DuckDB already has most of the RAM, so an example such as 8GB would lower the limit: no advice to raise it.
+    assert.doesNotMatch(memoryHint, /8GB|more memory|raise/i, memoryHint)
+    assert.match(memoryHint, /^DuckDB ran out of memory or temporary disk space with DuckDB's default memory limit \(80% of RAM\) and 2 threads: it already has most of the RAM, so set GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill to a disk with more free space/, memoryHint)
 
     await env.respond({ stdout: "", signal: "SIGKILL" })
     const killed = await env.cli("validate", zipPath, { ...extra, GTFS_VIZ_DUCKDB_THREADS: "2" })
     assert.equal(killed.code, 2, killed.stderr)
     const killedHint = killed.stderr.trimEnd().split("\n").at(-1)
     assert.match(killedHint, /^DuckDB was stopped by SIGKILL while it ran with DuckDB's default memory limit \(80% of RAM\) and 2 threads\./, killedHint)
-    assert.match(killedHint, /GTFS_VIZ_DUCKDB_MEMORY_LIMIT lower \(such as 2GB\)/, killedHint)
-    assert.match(killedHint, /GTFS_VIZ_DUCKDB_THREADS to 1/, killedHint)
+    assert.match(killedHint, /set GTFS_VIZ_DUCKDB_MEMORY_LIMIT \(such as 4GB\) so that DuckDB spills to disk sooner and GTFS_VIZ_DUCKDB_THREADS to 1\.$/, killedHint)
+    assert.doesNotMatch(killedHint, /2GB/, killedHint)
   }
+  // With one thread already, neither hint suggests fewer threads.
+  await env.respond({ stdout: "", stderr: "Out of Memory Error: could not allocate block of size 256.0 KiB\n", exit: 1 })
+  const single = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_THREADS: "1" })
+  const singleHint = single.stderr.trimEnd().split("\n").at(-1)
+  assert.match(singleHint, /default memory limit \(80% of RAM\) and 1 thread: .*GTFS_VIZ_DUCKDB_TEMP_DIRECTORY/, singleHint)
+  assert.doesNotMatch(singleHint, /GTFS_VIZ_DUCKDB_THREADS|8GB/, singleHint)
+})
+
+test("with GTFS_VIZ_DUCKDB_MEMORY_LIMIT set, the out-of-memory hint names it and says to raise it", async (t) => {
+  const env = await setup(t)
+  const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
+  await env.respond({ stdout: "", stderr: "Out of Memory Error: could not allocate block of size 256.0 KiB\n", exit: 1 })
+  const result = await env.cli("validate", zipPath, { GTFS_VIZ_DUCKDB_MEMORY_LIMIT: "3GB", GTFS_VIZ_DUCKDB_THREADS: "2" })
+  assert.equal(result.code, 2, result.stderr)
+  const hint = result.stderr.trimEnd().split("\n").at(-1)
+  assert.match(hint, /^DuckDB ran out of memory or temporary disk space with memory_limit 3GB and 2 threads: raise GTFS_VIZ_DUCKDB_MEMORY_LIMIT above 3GB to give it more memory, GTFS_VIZ_DUCKDB_THREADS \(such as 1\) to use less, or GTFS_VIZ_DUCKDB_TEMP_DIRECTORY to spill/, hint)
+  assert.doesNotMatch(hint, /8GB|default memory limit/, hint)
 })
 
 test("a DuckDB that crashes with another signal keeps its own message and gets no memory advice", async (t) => {
