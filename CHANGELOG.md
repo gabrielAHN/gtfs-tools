@@ -37,6 +37,8 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   would leave less than 512 MiB free on the disk. A directory whose path has a control character is
   refused; one whose path has `*`, `?` or `[`, which DuckDB reads as a file pattern, is validated through
   links in a temporary directory.
+- The agent skill has a **Debug a notice** table: for each kind of `validate` notice, the fields to read and
+  the command that shows the data it is about (a service's calendar, a trip's stop times, its shape, a route).
 
 ### Changed
 - The bundled dashboard is built from a newer GTFS Viz. Validation in the browser (the Validation status
