@@ -103,18 +103,20 @@ Validation runs the gtfs extension's validation statements (from `gtfs_validate_
 
 To show the user the data a notice is about, import the same feed (`gtfs-tools import <feed>`; `validate` itself does not need it), read the notice's fields from `--format json`, and open the view that holds the fault:
 
-| Notices | Fields | Look with |
-| --- | --- | --- |
-| A service's calendar: `expired_calendar`, `service_extends_far_in_the_future`, `big_gap_in_service`, `service_has_no_active_day_of_the_week`, row notices on `calendar.txt` / `calendar_dates.txt` | `serviceId` (row notices: the row's `service_id`) | `gtfs-tools calendar <serviceId> --data` (start and end date, weekdays, exception dates). For `big_gap_in_service` (`gapStartDate`, `gapEndDate`), the removed dates (exception_type 2) inside the gap cause it. |
-| A trip's stop times: `stop_time_with_arrival_before_previous_departure_time`, `fast_travel_between_consecutive_stops`, `fast_travel_between_far_stops`, `stop_time_with_only_arrival_or_departure_time`, `decreasing_or_equal_stop_time_distance`, `unsorted_stop_times`, row notices on `stop_times.txt` | `tripId`, `stopSequence` (or `stopSequence1` / `stopSequence2`), `csvRowNumber` | `gtfs-tools trip <tripId> --data`, then the rows at those stop sequences; `--view timeline` opens it |
-| A trip and its shape: `stop_too_far_from_shape`, `stops_match_shape_out_of_order`, `trip_distance_exceeds_shape_distance` | `tripId`, `shapeId`, `stopId` | `gtfs-tools trip <tripId> --view map --url-only` |
-| A shape alone: `decreasing_shape_distance`, `equal_shape_distance_diff_coordinates`, `equal_shape_distance_same_coordinates`, row notices on `shapes.txt` | `shapeId` (row notices: the row's `shape_id`) | `gtfs-tools shapes <shapeId> --data` (its points in order) |
-| A trip's fields: `missing_bike_allowance`, `trip_headsign_matches_intermediate_stop`, row notices on `trips.txt` | `tripId` | `gtfs-tools trip <tripId> --data --view info` |
-| Two trips: `duplicate_trips` (`tripId1`, `tripId2`), `block_trips_with_overlapping_stop_times` (`tripIdA`, `tripIdB`) | the two trip ids | `gtfs-tools trip <first> --compare <second> --data` |
-| A route's fields: `route_color_contrast`, `route_short_name_too_long`, `same_name_and_description_for_route`; row notices on `routes.txt` such as `invalid_color` | `routeId` (row notices name no route: read `route_id` from the routes.txt row at `csvRowNumber`) | `gtfs-tools routes --id <routeId> --data` |
-| A stop or station | `stopId` | `gtfs-tools stop-info --id <stopId> --data`, or `gtfs-tools station --id <stopId> --data` for a station |
+| Notices (fields) | Look with |
+| --- | --- |
+| A service's calendar: `expired_calendar`, `service_extends_far_in_the_future`, `service_has_no_active_day_of_the_week`, `big_gap_in_service` (`serviceId`; `big_gap_in_service` adds `gapStartDate`, `gapEndDate`) | `gtfs-tools calendar <serviceId> --data` (start and end date, weekdays, exception dates). A gap is a run of days without service: the calendar rows' weekdays inside their date ranges, plus added dates (exception_type 1), minus removed dates (exception_type 2). Removed dates inside the gap make one, and so do added dates far outside the calendar's date range. |
+| A trip's stop times: `fast_travel_between_consecutive_stops`, `fast_travel_between_far_stops` (`tripId`, `stopSequence1`, `stopSequence2`), `stop_time_with_only_arrival_or_departure_time` (`tripId`, `stopSequence`), `stop_time_with_arrival_before_previous_departure_time` (`tripId`, `arrivalTime`, `departureTime`: find the stop time with those times), `unsorted_stop_times` (`tripId`, `startCsvRowNumber`, `endCsvRowNumber`: stop_times.txt rows) | `gtfs-tools trip <tripId> --data` (stop sequence, stop, arrival and departure times); `--view timeline` opens it |
+| A trip's distances: `decreasing_or_equal_stop_time_distance` (`tripId`, `stopSequence`, `prevStopSequence`, `shapeDistTraveled`, `prevShapeDistTraveled`) | `gtfs-tools query --sql "SELECT stop_sequence, stop_id, shape_dist_traveled FROM stop_times WHERE trip_id = '<tripId>' ORDER BY stop_sequence"` (`trip --data` does not show distances) |
+| A trip and its shape: `stop_too_far_from_shape` (`tripId`, `shapeId`, `stopId`), `stops_match_shape_out_of_order` (`tripId`, `shapeId`, `stopId1`, `stopId2`), `trip_distance_exceeds_shape_distance` (`tripId`, `shapeId`) | `gtfs-tools trip <tripId> --view map --url-only` |
+| A shape alone: `decreasing_shape_distance`, `equal_shape_distance_diff_coordinates`, `equal_shape_distance_same_coordinates` (`shapeId`, `shapePtSequence`, `prevShapePtSequence`) | `gtfs-tools shapes <shapeId> --data` (its points in order, with `shape_dist_traveled`) |
+| A trip's fields: `missing_bike_allowance`, `trip_headsign_matches_intermediate_stop` (`tripId`) | `gtfs-tools trip <tripId> --data --view info` |
+| Two trips: `duplicate_trips` (`tripId1`, `tripId2`), `block_trips_with_overlapping_stop_times` (`tripIdA`, `tripIdB`) | `gtfs-tools trip <first> --compare <second> --data` |
+| A route's fields: `route_color_contrast`, `route_short_name_too_long`, `same_name_and_description_for_route` (`routeId`) | `gtfs-tools routes --id <routeId> --data` |
+| Stops: `stop_without_stop_time`, `missing_stop_name`, `station_with_parent_station` and others (`stopId`); `stops_too_close`, `stations_too_close` (`stopId1`, `stopId2`); `child_stop_too_far_from_parent_station` (`childStopId`, `parentStationId`); `stop_too_close_to_non_parent_station` (`stopId`, `stationId`) | `gtfs-tools query --sql "SELECT * FROM stops WHERE stop_id = '<stopId>'"`, which matches the id exactly (`stop-info --id` searches standalone stops first and also matches ids that contain the value, so for a platform it can show another stop) |
+| Pathways: `pathway_loop`, `pathway_to_wrong_location_type`, `pathway_to_platform_with_boarding_areas` and others (`pathwayId`, `stopId`); `pathway_unreachable_location`, `pathway_dangling_generic_node` (`stopId`, `parentStation`) | `gtfs-tools query --sql "SELECT * FROM pathways WHERE pathway_id = '<pathwayId>'"`, or `gtfs-tools station_pathways <parentStation> --data` for the station's pathways |
 
-A row notice names `filename`, `csvRowNumber` (the header is row 1), `fieldName` and `fieldValue`: quote the value as the feed has it. Name the fields at fault and the command that shows them; do not guess a different row when a notice's row cannot be found.
+Row notices (`invalid_color`, `invalid_time`, `invalid_date`, `missing_required_field` and the other notices with `filename`, `csvRowNumber`, `fieldName` and `fieldValue`) name no trip, route, stop or service. Read row `csvRowNumber` of `filename` in the feed (the header is row 1; it is the line number unless a quoted value spans lines), for example `unzip -p <feed.zip> routes.txt | sed -n '<csvRowNumber>p'`, and take the id from that row. The imported tables' `row_id` is not the CSV row number. Quote the value as the feed has it. File notices (`missing_required_file`, `missing_recommended_file`, `unknown_column`) name only a file or column; `duplicate_key` names two rows of one file (`oldCsvRowNumber`, `newCsvRowNumber`); `foreign_key_violation`'s `fieldValue` is an id that `childFilename` row `csvRowNumber` uses and `parentFilename` lacks. Name the fields at fault and the command that shows them; do not guess a different row when a notice's row cannot be found.
 
 ## Browse & Filter
 
@@ -393,7 +395,7 @@ Every CLI DuckDB session reduces its worker count, uses DuckDB's own default mem
 disables insertion-order preservation, and can spill beside the persistent database. Override these
 defaults with `GTFS_VIZ_DUCKDB_THREADS`, `GTFS_VIZ_DUCKDB_MEMORY_LIMIT`, or
 `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` when a workload needs a different limit. On a machine shared with other
-heavy processes, set a lower `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `4GB`).
+heavy processes, set a lower `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` (such as `4GB` on a 16 GB machine).
 
 ## Agent Rules
 
