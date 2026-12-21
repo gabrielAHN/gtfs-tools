@@ -165,6 +165,10 @@ const commandHelp: Record<string, string> = {
                             summary, then notices with every notice of each code
     --format csv            One row per notice:
                             code,severity,filename,csv_row_number,notice
+    --rules                 Instead of validating, list the notice codes validate
+                            can report: severity, code and summary; with
+                            --format json or csv also each notice's fields.
+                            Takes no feed and no --date.
 
   Exit codes:
     0  No ERROR notice (warnings and infos only, or no notices)
@@ -180,7 +184,9 @@ const commandHelp: Record<string, string> = {
     ${CLI} validate ./feed.zip
     ${CLI} validate ./feed/ --date 2026-06-01
     ${CLI} validate https://example.com/gtfs/feed.zip --format json > report.json
-    ${CLI} validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv`,
+    ${CLI} validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
+    ${CLI} validate --rules
+    ${CLI} validate --rules --format json > rules.json`,
 
   export: `${CLI} export [flags]
 
@@ -890,6 +896,7 @@ Validate:
   ${CLI} validate ./feed.zip
   ${CLI} validate ./feed.zip --date 2026-06-01 --format json
   ${CLI} validate https://example.com/gtfs/feed.zip --format csv
+  ${CLI} validate --rules
 
 Lookup & dashboard:
   ${CLI} station "Park Street"

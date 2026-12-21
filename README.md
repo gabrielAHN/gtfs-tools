@@ -69,6 +69,7 @@ gtfs-tools validate ./feed.zip                                   # summary table
 gtfs-tools validate ./feed/ --date 2026-06-01                     # a directory of .txt files
 gtfs-tools validate https://example.com/gtfs/feed.zip --format json > report.json
 gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
+gtfs-tools validate --rules                                       # the notice codes it can report
 ```
 
 - **Rules:** a port of the [MobilityData GTFS validator](https://github.com/MobilityData/gtfs-validator)'s
@@ -77,6 +78,9 @@ gtfs-tools validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
   validated.
 - **Output:** `--format json` is shaped like the validator's `report.json`, with every notice of each code;
   `--format csv` has one row per notice. `--date` sets the date the feed is validated for (default: today).
+- **Rules list:** `validate --rules` lists the notice codes it can report (111 with gtfs 1.1.0), with their
+  severity and the official validator's summary, from the extension's `gtfs_validation_rules()`;
+  `--format json` or `csv` adds each notice's fields. It needs no feed.
 - **Exit codes:** it exits 0 without ERROR notices, 1 with at least one, and 2 when validation could not run.
 - **Sources:** remote feeds download and authenticate as for `import`. Validation never changes the imported
   dataset or the dashboard.

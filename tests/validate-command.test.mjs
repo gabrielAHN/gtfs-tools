@@ -1238,3 +1238,102 @@ test("help documents validate, its sources, formats and exit codes", async (t) =
   const examples = await env.cli("examples")
   assert.match(examples.stdout, /gtfs-tools validate \.\/feed\.zip/)
 })
+
+// What `SELECT code, severity, fields, field_types, summary FROM gtfs_validation_rules() WHERE reachable`
+// prints: comma-joined field lists, in code order.
+const RULES = [
+  { code: "big_gap_in_service", severity: "INFO", fields: "gapDurationDays,gapEndDate,gapStartDate,serviceId", field_types: "integer,string,string,string", summary: "A service has a gap of at least 30 days." },
+  { code: "duplicate_key", severity: "ERROR", fields: "fieldName1,fieldName2,fieldValue1,fieldValue2,filename,newCsvRowNumber,oldCsvRowNumber", field_types: "string,string,object,object,string,integer,integer", summary: "Duplicated entity." },
+  { code: "missing_recommended_file", severity: "WARNING", fields: "filename", field_types: "string", summary: "A recommended file is missing." },
+]
+
+test("validate --rules lists the notice codes from gtfs_validation_rules, with the subfolder code, without a feed", async (t) => {
+  const env = await setup(t)
+  await env.respond({ stdout: duckDbJson(RULES) })
+  const table = await env.cli("validate", "--rules")
+  assert.equal(table.code, 0, table.stderr)
+  assert.equal(table.stderr, "")
+  const lines = table.stdout.split("\n")
+  assert.equal(lines[0], "4 notice codes gtfs-tools validate can report (fields: --rules --format json or csv)")
+  assert.deepEqual(
+    lines.slice(4).filter(Boolean).map((line) => line.split(/ {2,}/).slice(0, 2)),
+    [["ERROR", "duplicate_key"], ["ERROR", "invalid_input_files_in_subfolder"], ["WARNING", "missing_recommended_file"], ["INFO", "big_gap_in_service"]],
+  )
+  assert.match(table.stdout, /invalid_input_files_in_subfolder +At least 1 GTFS file is in a subfolder\.\n/)
+
+  const json = await env.cli("validate", "--rules", "--format", "json")
+  assert.equal(json.code, 0, json.stderr)
+  const rules = JSON.parse(json.stdout)
+  assert.deepEqual(rules.map(({ code }) => code), ["duplicate_key", "invalid_input_files_in_subfolder", "missing_recommended_file", "big_gap_in_service"])
+  assert.deepEqual(rules[3], {
+    code: "big_gap_in_service",
+    severity: "INFO",
+    fields: { gapDurationDays: "integer", gapEndDate: "string", gapStartDate: "string", serviceId: "string" },
+    summary: "A service has a gap of at least 30 days.",
+  })
+  assert.deepEqual(rules[1], { code: "invalid_input_files_in_subfolder", severity: "ERROR", fields: {}, summary: "At least 1 GTFS file is in a subfolder." })
+
+  const csv = await env.cli("validate", "--rules", "--format", "csv")
+  assert.equal(csv.code, 0, csv.stderr)
+  assert.equal(
+    csv.stdout,
+    "code,severity,fields,summary\r\n" +
+      "duplicate_key,ERROR,fieldName1 fieldName2 fieldValue1 fieldValue2 filename newCsvRowNumber oldCsvRowNumber,Duplicated entity.\r\n" +
+      "invalid_input_files_in_subfolder,ERROR,,At least 1 GTFS file is in a subfolder.\r\n" +
+      "missing_recommended_file,WARNING,filename,A recommended file is missing.\r\n" +
+      "big_gap_in_service,INFO,gapDurationDays gapEndDate gapStartDate serviceId,A service has a gap of at least 30 days.\r\n",
+  )
+
+  // One in-memory DuckDB run per listing, querying only the reachable codes; no statements, no feed, no
+  // work directory.
+  const invocations = await env.invocations()
+  assert.deepEqual(invocations.map(({ kind }) => kind), ["other", "other", "other"])
+  for (const { argv, sql } of invocations) {
+    assert.match(sql, /FROM gtfs_validation_rules\(\) WHERE reachable/)
+    // DuckDB 1.4 joins an empty list to NULL.
+    assert.match(sql, /coalesce\(array_to_string\(notice_fields, ','\), ''\) AS fields, coalesce\(array_to_string\(notice_field_types, ','\), ''\) AS field_types/)
+    assert.ok(argv.includes(":memory:"), argv.join(" "))
+    assert.doesNotMatch(argv.join("\n"), /UPDATE EXTENSIONS|FORCE INSTALL/)
+  }
+  assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("validate --rules strips terminal control characters from the table and keeps the extension's subfolder row", async (t) => {
+  const env = await setup(t)
+  const subfolder = { code: "invalid_input_files_in_subfolder", severity: "ERROR", fields: "", field_types: "", summary: "From the extension." }
+  await env.respond({ stdout: duckDbJson([{ ...RULES[2], summary: "Missing \u001b[31mfile\u001b[0m." }, subfolder]) })
+  const table = await env.cli("validate", "--rules")
+  assert.equal(table.code, 0, table.stderr)
+  assert.doesNotMatch(table.stdout, /\u001b/)
+  assert.match(table.stdout, /^2 notice codes/)
+  assert.match(table.stdout, /invalid_input_files_in_subfolder +From the extension\.\n/)
+})
+
+test("validate --rules takes no feed and no --date, and exits 2 without running DuckDB", async (t) => {
+  const env = await setup(t)
+  await env.respond({ stdout: duckDbJson(RULES) })
+  for (const args of [["--rules", "feed.zip"], ["feed.zip", "--rules"], ["--rules", "--date", "2026-03-01"], ["--rules", "--format", "xml"]]) {
+    const result = await env.cli("validate", ...args)
+    assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`)
+    assert.equal(result.stdout, "")
+    assert.match(result.stderr, args.includes("xml") ? /Use --format table, --format json or --format csv\./ : /validate --rules lists the notice codes and takes no feed and no --date\. Usage: gtfs-tools validate --rules \[--format table\|json\|csv\]/)
+  }
+  assert.deepEqual(await env.invocations(), [])
+})
+
+test("validate --rules with an extension without gtfs_validation_rules exits 2 with update guidance", async (t) => {
+  const env = await setup(t)
+  await env.respond({ stderr: 'Catalog Error: Table Function with name gtfs_validation_rules does not exist!\nDid you mean "gtfs_import"?\n', exit: 1 })
+  const result = await env.cli("validate", "--rules")
+  assert.equal(result.code, 2, result.stderr)
+  assert.equal(result.stdout, "")
+  assert.ok(result.stderr.startsWith("Could not list the validation rules\n"), result.stderr)
+  assert.match(result.stderr, /has no gtfs_validation_rules function: validation needs the gtfs extension 1\.1\.0 or later/)
+  assert.ok(result.stderr.includes('duckdb -c "UPDATE EXTENSIONS (gtfs)"'), result.stderr)
+
+  await env.respond({ stdout: duckDbJson([{ code: "duplicate_key", severity: "ERROR", fields: "filename", summary: "Duplicated entity." }]) })
+  const unexpected = await env.cli("validate", "--rules", "--format", "json")
+  assert.equal(unexpected.code, 2, unexpected.stderr)
+  assert.equal(unexpected.stdout, "")
+  assert.match(unexpected.stderr, /Unexpected DuckDB output from gtfs_validation_rules: a row without code, severity, fields, field_types and summary/)
+})

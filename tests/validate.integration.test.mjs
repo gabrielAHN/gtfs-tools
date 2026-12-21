@@ -164,6 +164,24 @@ test("gtfs-tools validate reports missing_recommended_file for a feed without sh
   assert.ok(csv.stdout.startsWith("code,severity,filename,csv_row_number,notice\r\n"), csv.stdout)
   assert.match(csv.stdout, /\r\nmissing_recommended_file,WARNING,[^\r\n]*shapes\.txt/)
 
+  // --rules lists the extension's reachable codes plus the CLI's subfolder code, and every code the
+  // validation reported is among them with the fields its notices carry.
+  const listed = await run(process.execPath, [cli, "validate", "--rules", "--format", "json"], { env, cwd: root })
+  assert.equal(listed.code, 0, listed.stderr)
+  const rules = JSON.parse(listed.stdout)
+  const byCode = new Map(rules.map((rule) => [rule.code, rule]))
+  assert.equal(byCode.size, rules.length, "one entry per code")
+  assert.ok(rules.length >= 111, `${rules.length} codes`)
+  assert.equal(byCode.get("invalid_input_files_in_subfolder")?.severity, "ERROR")
+  assert.ok(!byCode.has("start_and_end_range_equal"), "a code that cannot fire is not listed")
+  assert.deepEqual(byCode.get("missing_recommended_file"), { code: "missing_recommended_file", severity: "WARNING", fields: { filename: "string" }, summary: byCode.get("missing_recommended_file").summary })
+  assert.deepEqual(byCode.get("missing_calendar_and_calendar_date_files")?.fields, {})
+  const reported = JSON.parse((await run(process.execPath, [cli, "validate", zipPath, "--date", "2026-03-02", "--format", "json"], { env, cwd: root })).stdout)
+  for (const { code, severity, sampleNotices } of reported.notices) {
+    assert.equal(byCode.get(code)?.severity, severity, code)
+    for (const notice of sampleNotices) for (const field of Object.keys(notice)) assert.ok(field in byCode.get(code).fields, `${code}.${field}`)
+  }
+
   // Nothing is left behind: no temporary or work directory, no dataset, and no DuckDB spill (.tmp) in the
   // current directory.
   assert.deepEqual(await readdir(tmp), [])

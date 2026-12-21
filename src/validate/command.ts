@@ -13,9 +13,20 @@ import type { RemoteFeedSource, SignalCleanup } from "../remote/download.js";
 import { parseFeedSource, redactSource, sourceLabel } from "../remote/source.js";
 import type { FeedSource } from "../remote/source.js";
 import { downloadsDir } from "../session/metadata.js";
-import { VALIDATED_FILES, buildReport, parseStatements, parseValidationOutput, renderCsv, renderTable } from "./report.js";
-import type { Severity, Statement, SummaryRow, ValidationResult } from "./report.js";
-import { VALIDATE_USAGE } from "./usage.js";
+import {
+  VALIDATED_FILES,
+  buildReport,
+  parseRules,
+  parseStatements,
+  parseValidationOutput,
+  renderCsv,
+  renderRulesCsv,
+  renderRulesTable,
+  renderTable,
+  sortRules,
+} from "./report.js";
+import type { Rule, Severity, Statement, SummaryRow, ValidationResult } from "./report.js";
+import { VALIDATE_RULES_USAGE, VALIDATE_USAGE } from "./usage.js";
 
 // Exit codes: no ERROR notice, at least one ERROR notice, validation could not run.
 export const EXIT_PASSED = 0;
@@ -27,7 +38,8 @@ type Format = (typeof FORMATS)[number];
 
 class UsageError extends Error {}
 
-type Options = { feed: string; format: Format; date: string };
+// A validation of `feed`, or with --rules the list of the notice codes validate can report.
+type Options = { rules: false; feed: string; format: Format; date: string } | { rules: true; format: Format };
 
 // What a validation needs: the date, and whether to fetch every notice (json and csv) or only the summary (table).
 type Run = { date: string; notices: boolean };
@@ -47,7 +59,7 @@ const today = () => {
 
 const parseOptions = (args: Args): Options => {
   for (const flag of Object.keys(args.flags)) {
-    if (flag !== "date" && flag !== "format") {
+    if (flag !== "date" && flag !== "format" && flag !== "rules") {
       throw new UsageError(`validate does not take --${flag}: it prints a report (--format table, json or csv).`);
     }
   }
@@ -55,12 +67,19 @@ const parseOptions = (args: Args): Options => {
   if (typeof format !== "string" || !(FORMATS as readonly string[]).includes(format)) {
     throw new UsageError("Use --format table, --format json or --format csv.");
   }
+  if (args.flags.rules !== undefined) {
+    // `--rules feed.zip` parses as --rules with the value feed.zip.
+    if (args.flags.rules !== true || args.positionals.length > 0 || args.flags.date !== undefined) {
+      throw new UsageError(`validate --rules lists the notice codes and takes no feed and no --date. Usage: ${VALIDATE_RULES_USAGE}`);
+    }
+    return { rules: true, format: format as Format };
+  }
   if (args.positionals.length !== 1) throw new UsageError(`Usage: ${VALIDATE_USAGE} [--date YYYY-MM-DD] [--format table|json|csv]`);
   const date = args.flags.date === undefined ? today() : args.flags.date;
   if (typeof date !== "string" || !isCalendarDate(date)) {
     throw new UsageError("Use --date YYYY-MM-DD with a real calendar date, such as --date 2026-06-01.");
   }
-  return { feed: args.positionals[0], format: format as Format, date };
+  return { rules: false, feed: args.positionals[0], format: format as Format, date };
 };
 
 // YYYY-MM-DD naming a day that exists (no 2026-02-30, no month 13, no year 0).
@@ -75,15 +94,15 @@ const isCalendarDate = (value: string) => {
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-// What DuckDB says when the loaded gtfs extension predates gtfs_validate_sql: 1.0.x has neither it nor
-// PRAGMA gtfs_validate.
-const MISSING_FUNCTION = /(?:Table|Pragma) Function with name gtfs_validate(?:_sql)? does not exist/;
+// What DuckDB says when the loaded gtfs extension predates the validation functions: 1.0.x has none of
+// gtfs_validate_sql, gtfs_validation_rules and PRAGMA gtfs_validate.
+const MISSING_FUNCTION = /(?:Table|Pragma) Function with name (gtfs_validate(?:_sql)?|gtfs_validation_rules) does not exist/;
 
-const tooOldExtension = (repository: string, cause: unknown) =>
+const tooOldExtension = (repository: string, name: string, cause: unknown) =>
   new Error(
     repository === "community"
-      ? 'The loaded gtfs extension has no gtfs_validate_sql function: validation needs the gtfs extension 1.1.0 or later. Update it from the DuckDB community repository with duckdb -c "UPDATE EXTENSIONS (gtfs)". UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.'
-      : `The loaded gtfs extension has no gtfs_validate_sql function: validation needs the gtfs extension 1.1.0 or later. gtfs installs from ${repository} (GTFS_EXTENSION_REPOSITORY): install gtfs 1.1.0 or later from it. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`,
+      ? `The loaded gtfs extension has no ${name} function: validation needs the gtfs extension 1.1.0 or later. Update it from the DuckDB community repository with duckdb -c "UPDATE EXTENSIONS (gtfs)". UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`
+      : `The loaded gtfs extension has no ${name} function: validation needs the gtfs extension 1.1.0 or later. gtfs installs from ${repository} (GTFS_EXTENSION_REPOSITORY): install gtfs 1.1.0 or later from it. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`,
     { cause },
   );
 
@@ -117,7 +136,8 @@ const signalHint = (signal: string) =>
 // DuckDB the system stopped. A crash keeps DuckDB's own stderr, with the hint after it.
 const explainDuckDbFailure = (error: unknown, repository: string) => {
   if (!(error instanceof Error)) return error;
-  if (MISSING_FUNCTION.test(error.message)) return tooOldExtension(repository, error);
+  const missing = MISSING_FUNCTION.exec(error.message);
+  if (missing) return tooOldExtension(repository, missing[1], error);
   if (MEMORY_ERROR.test(error.message)) return new Error(`${error.message.trimEnd()}\n${memoryHint()}`, { cause: error });
   const { signal, stderr } = error as DuckDbProcessError;
   if (signal) {
@@ -175,6 +195,41 @@ const runValidation = (directory: string, run: Run, cleanup: SignalCleanup) =>
     },
     { prefix: "gtfs-tools-validate-work-", readByDuckDb: false },
   );
+
+// The notice codes a validation can report: every code of gtfs_validation_rules() that can fire for the
+// files it reads (reachable), with its fields as comma-joined lists (field names have no comma). DuckDB 1.4
+// joins an empty list to NULL, not '' (missing_calendar_and_calendar_date_files has no field).
+const RULES_SQL =
+  "SELECT code, severity, coalesce(array_to_string(notice_fields, ','), '') AS fields, coalesce(array_to_string(notice_field_types, ','), '') AS field_types, summary FROM gtfs_validation_rules() WHERE reachable ORDER BY code;";
+
+// The official validator's description of the one code the CLI reports itself (release-9.0.1 rules.json).
+const SUBFOLDER_RULE: Rule = { code: "invalid_input_files_in_subfolder", severity: "ERROR", fields: [], fieldTypes: [], summary: "At least 1 GTFS file is in a subfolder." };
+
+// Lists the notice codes from one in-memory DuckDB process with the gtfs extension loaded (no feed, no
+// spill), plus invalid_input_files_in_subfolder.
+const listRules = async (): Promise<Rule[]> => {
+  const { repository, args } = await defaultExtensionStartup();
+  try {
+    const { stdout } = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-c", RULES_SQL], repository);
+    const rules = parseRules(stdout);
+    return rules.some((rule) => rule.code === SUBFOLDER_RULE.code) ? rules : sortRules([...rules, SUBFOLDER_RULE]);
+  } catch (error) {
+    throw explainDuckDbFailure(error, repository);
+  }
+};
+
+const printRules = (rules: Rule[], format: Format) => {
+  if (format === "json") {
+    const entries = rules.map((rule) => ({
+      code: rule.code,
+      severity: rule.severity,
+      fields: Object.fromEntries(rule.fields.map((field, index) => [field, rule.fieldTypes[index] ?? null])),
+      summary: rule.summary,
+    }));
+    process.stdout.write(`${JSON.stringify(entries, null, 2)}\n`);
+  } else if (format === "csv") process.stdout.write(renderRulesCsv(rules));
+  else process.stdout.write(renderRulesTable(rules));
+};
 
 // The name `file` has among a directory's `names`: the exact name, else the first name equal to it without
 // case (the official validator lowercases names).
@@ -379,6 +434,16 @@ export const commandValidate = async (args: Args): Promise<number> => {
     if (!(error instanceof UsageError)) throw error;
     console.error(error.message);
     return EXIT_FAILED;
+  }
+  if (options.rules) {
+    try {
+      printRules(await listRules(), options.format);
+      return EXIT_PASSED;
+    } catch (error) {
+      console.error("Could not list the validation rules");
+      console.error(safeTerminalText(error instanceof Error ? error.message : String(error)));
+      return EXIT_FAILED;
+    }
   }
   // As for import, a source is only ever shown parsed and validated, or as "<scheme>://…".
   let source: FeedSource;

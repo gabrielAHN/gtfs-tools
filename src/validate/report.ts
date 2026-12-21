@@ -113,6 +113,66 @@ export const parseStatements = (stdout: string): Statement[] => {
   return statements.sort((a, b) => a.step - b.step);
 };
 
+// One notice code validate can report: its severity, the names and validator types of its notices'
+// fields (parallel lists), and the official validator's short summary.
+export type Rule = { code: string; severity: Severity; fields: string[]; fieldTypes: string[]; summary: string };
+
+const RULE_SEVERITY_RANK: Record<Severity, number> = { ERROR: 0, WARNING: 1, INFO: 2 };
+
+// A comma-joined list; NULL (DuckDB 1.4's array_to_string of an empty list) is the empty list too.
+const commaList = (value: string | null) => (value === null || value === "" ? [] : value.split(","));
+
+// The rows of `SELECT code, severity, fields, field_types, summary` over gtfs_validation_rules() (DuckDB's
+// -json output; `fields` and `field_types` are comma-joined lists), in the summary's order: severity, then code.
+export const parseRules = (stdout: string): Rule[] => {
+  const rules: Rule[] = [];
+  for (const rows of jsonArrays(stdout)) {
+    for (const row of rows) {
+      if (!isRecord(row)) throw unexpected("a row that is not an object", "gtfs_validation_rules");
+      const { code, severity, fields, field_types: fieldTypes, summary } = row;
+      if (
+        typeof code !== "string" ||
+        (severity !== "ERROR" && severity !== "WARNING" && severity !== "INFO") ||
+        (typeof fields !== "string" && fields !== null) ||
+        (typeof fieldTypes !== "string" && fieldTypes !== null) ||
+        typeof summary !== "string"
+      ) {
+        throw unexpected("a row without code, severity, fields, field_types and summary", "gtfs_validation_rules");
+      }
+      rules.push({ code, severity, fields: commaList(fields), fieldTypes: commaList(fieldTypes), summary });
+    }
+  }
+  if (rules.length === 0) throw unexpected("no rules", "gtfs_validation_rules");
+  return sortRules(rules);
+};
+
+export const sortRules = (rules: Rule[]) =>
+  [...rules].sort((a, b) => RULE_SEVERITY_RANK[a.severity] - RULE_SEVERITY_RANK[b.severity] || compareText(a.code, b.code));
+
+// The terminal list of rules: severity, code and summary. Every value comes from DuckDB, so it goes
+// through safeTerminalText.
+export const renderRulesTable = (rules: Rule[]) => {
+  const header = ["severity", "code", "summary"];
+  const rows = rules.map((rule) => [rule.severity, safeTerminalText(rule.code), safeTerminalText(rule.summary)]);
+  const widths = header.map((title, index) => Math.max(title.length, ...rows.map((row) => row[index].length)));
+  const render = (values: string[]) => values.map((value, index) => value.padEnd(widths[index])).join("  ").trimEnd();
+  return [
+    `${rules.length} notice codes gtfs-tools validate can report (fields: --rules --format json or csv)`,
+    "",
+    render(header),
+    widths.map((width) => "─".repeat(width)).join("  "),
+    ...rows.map(render),
+  ].join("\n") + "\n";
+};
+
+export const renderRulesCsv = (rules: Rule[]) =>
+  [
+    "code,severity,fields,summary",
+    ...rules.map((rule) => [rule.code, rule.severity, rule.fields.join(" "), rule.summary].map(csvField).join(",")),
+  ]
+    .map((line) => `${line}\r\n`)
+    .join("");
+
 export type Counts = { errors: number; warnings: number; infos: number };
 
 export const countNotices = (summary: SummaryRow[]): Counts => {

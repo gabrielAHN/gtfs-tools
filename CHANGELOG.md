@@ -13,6 +13,9 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   by rule, or with `--format json` a report shaped like the validator's `report.json` (every notice of each
   code) and with `--format csv` one row per notice. `--date YYYY-MM-DD` sets the date validated for
   (default: today).
+- `validate --rules` lists the notice codes `validate` can report (111 with gtfs 1.1.0), each with its
+  severity and the official validator's summary, from the extension's `gtfs_validation_rules()`. With
+  `--format json` it adds each notice's fields and their types, and with `--format csv` the field names.
 - `validate` exits 0 without ERROR notices, 1 with at least one and 2 when validation could not run. It
   needs the gtfs extension 1.1.0 or later and says how to update an older one; it never updates it itself.
 - `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
