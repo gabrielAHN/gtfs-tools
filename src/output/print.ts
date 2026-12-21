@@ -828,7 +828,8 @@ Import & Status:
 
 Validate:
   validate <feed.zip|directory|https://…|s3://…|r2://…>
-                                     Validate a feed (exit 1 on errors); --format json|csv
+                                     Validate a feed (exit 1 on errors); --date, --format json|csv
+  validate --rules                   List the notice codes validate can report
 
 Data:
   stations [filters]                 Browse/lookup stations

@@ -3,8 +3,9 @@
 [![npm @gabrielahn/gtfs-tools](https://img.shields.io/npm/v/@gabrielahn/gtfs-tools?label=%40gabrielahn%2Fgtfs-tools)](https://www.npmjs.com/package/@gabrielahn/gtfs-tools)
 [![Release](https://img.shields.io/github/v/release/gabrielAHN/gtfs-tools)](https://github.com/gabrielAHN/gtfs-tools/releases)
 
-A command-line tool for GTFS transit feeds. Import a feed, browse and edit stations, stops, routes,
-trips and pathways, compare schedules, and export GTFS CSV. It runs on a local DuckDB database with
+A command-line tool for GTFS transit feeds. Import a feed, validate it with the MobilityData GTFS
+validator's rules, browse and edit stations, stops, routes, trips and pathways, compare schedules, and
+export GTFS CSV. It runs on a local DuckDB database with
 the `gtfs` [DuckDB community extension](https://duckdb.org/community_extensions/extensions/gtfs), and
 opens the [GTFS Viz](https://github.com/gabrielAHN/gtfs-viz) dashboard in your browser.
 
@@ -29,6 +30,7 @@ a different signed repository, set `GTFS_EXTENSION_REPOSITORY`.
 gtfs-tools import ./feed.zip                       # a local zip
 gtfs-tools import https://example.com/gtfs/feed.zip  # a URL
 gtfs-tools import s3://my-bucket/gtfs/feed.zip     # a bucket (also s3a://, s3n://, r2://)
+gtfs-tools validate ./feed.zip                     # check it against the GTFS validator's rules
 gtfs-tools stations --name "Park"                  # browse with filters
 gtfs-tools station "Park Street"                   # open it in the dashboard
 gtfs-tools station "Park Street" --data            # or print it in the terminal
