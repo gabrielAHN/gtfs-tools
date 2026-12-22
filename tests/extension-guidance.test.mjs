@@ -199,3 +199,57 @@ test("an import with GTFS_EXTENSION_REPOSITORY=community resolves and records th
   const [call] = await fake.calls()
   assert.deepEqual(call.filter((arg, index) => call[index - 1] === "-cmd"), ["INSTALL gtfs FROM community", "LOAD gtfs"])
 })
+
+// DuckDB 2.0.0's errors (measured with the stock CLI and the pinned startup) for an INSTALL in a process that loads
+// the pinned build, whose repository is a directory under ~/.gtfs-viz-cli/extensions/gtfs-1.1.0 that does not exist.
+const NO_REPOSITORY = "/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/no-extension-repository"
+const PINNED_INSTALL_ERRORS = {
+  "spatial installed from core": `Invalid Input Error: Installing extension 'spatial' failed. The extension is already installed but the origin is different.\nCurrently installed extension is from repository 'http://extensions.duckdb.org', while the extension to be installed is from repository '${NO_REPOSITORY}'.\nTo solve this rerun this command with \`FORCE INSTALL\`\n`,
+  "spatial missing": `IO Error: Failed to install local extension "spatial", no access to the file at PATH "${NO_REPOSITORY}/v2.0.0/linux_amd64/spatial.duckdb_extension"\n\n`,
+  "a built-in": `IO Error: Failed to install local extension "json", no access to the file at PATH "${NO_REPOSITORY}/v2.0.0/linux_amd64/json.duckdb_extension"\n\n`,
+}
+
+test("an INSTALL under the pinned build is not reported as a gtfs failure, and says to LOAD instead", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const runnerPath = await bundleRunner(directory)
+  withEnv(t, { GTFS_EXTENSION_REPOSITORY: undefined })
+  for (const [name, stderr] of Object.entries(PINNED_INSTALL_ERRORS)) {
+    await mkdir(path.join(directory, name))
+    const fake = await fakeDuckDb(path.join(directory, name), { stderr, code: 1 })
+    process.env.DUCKDB_BIN = fake.file
+    const runner = await import(`${pathToFileURL(runnerPath).href}?case=pinned-${encodeURIComponent(name)}`)
+    await assert.rejects(runner.runDuckDb([":memory:", "-c", "INSTALL spatial"], "release"), (error) => {
+      assert.doesNotMatch(error.message, /gtfs execution failed|FORCE INSTALL gtfs|GTFS_EXTENSION_REPOSITORY/, name)
+      assert.match(error.message, /installs no extension: LOAD an installed extension instead/, name)
+      assert.ok(error.stderr, "the DuckDB process error keeps its stderr")
+      return true
+    }, name)
+  }
+  // The same errors with the community build get no pinned-build hint.
+  const fake = await fakeDuckDb(path.join(directory, "spatial missing"), { stderr: PINNED_INSTALL_ERRORS["spatial missing"], code: 1 })
+  process.env.DUCKDB_BIN = fake.file
+  const runner = await import(`${pathToFileURL(runnerPath).href}?case=pinned-community`)
+  await assert.rejects(runner.runDuckDb([":memory:", "-c", "INSTALL spatial"], "community"), (error) => {
+    assert.doesNotMatch(error.message, /gtfs execution failed|LOAD an installed extension/)
+    return true
+  })
+})
+
+test("a failure of the pinned gtfs file, named only by its path, is still a gtfs failure", async (t) => {
+  const { extensionFailureText } = await import(pathToFileURL(await bundleRunner(await (async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    return directory
+  })())).href)
+  const file = "/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/gtfs.duckdb_extension"
+  assert.equal(
+    extensionFailureText(`IO Error: Extension "${file}" could not be loaded because its signature is either missing or invalid`),
+    `IO Error: Extension "gtfs.duckdb_extension" could not be loaded because its signature is either missing or invalid`,
+  )
+  assert.equal(extensionFailureText(`Failed to load '${file}', The file was built specifically for DuckDB version 'v1.4.3'`), "Failed to load 'gtfs.duckdb_extension', The file was built specifically for DuckDB version 'v1.4.3'")
+  assert.equal(extensionFailureText(ORIGIN_DIFFERENT).split("\n")[1], "Currently installed extension is from repository, while the extension to be installed is from repository.")
+  assert.match(extensionFailureText(ORIGIN_DIFFERENT), /Installing extension 'gtfs' failed/)
+  assert.doesNotMatch(extensionFailureText(PINNED_INSTALL_ERRORS["spatial missing"]), /gtfs/)
+  assert.doesNotMatch(extensionFailureText(PINNED_INSTALL_ERRORS["spatial installed from core"]), /gtfs/)
+})

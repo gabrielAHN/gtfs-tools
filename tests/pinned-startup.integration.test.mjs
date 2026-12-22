@@ -14,7 +14,13 @@ import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { build } from "esbuild"
 
-const execFileAsync = promisify(execFile)
+// DuckDB 2.0 prints errors as JSON in agent mode (AI_AGENT set), as the runner's own child processes never see.
+const duckdbEnv = () => {
+  const env = { ...process.env }
+  delete env.AI_AGENT
+  return env
+}
+const execFileAsync = (file, args) => promisify(execFile)(file, args, { env: duckdbEnv() })
 const sha256 = async (file) => createHash("sha256").update(await readFile(file)).digest("hex")
 
 test("the pinned gtfs build loads with spatial checked first and no INSTALL in an -unsigned process", async (t) => {
@@ -150,6 +156,16 @@ process.exit(result.status ?? 1)
   assert.match(install, /Failed to install local extension "spatial"/)
   // DuckDB creates its v2.0.0/<platform> directories, but no extension file is written.
   assert.deepEqual((await readdir(empty, { recursive: true })).filter((name) => /duckdb_extension/.test(name)), [], "nothing was downloaded")
+  // Through the runner, an INSTALL in SQL fails without a request, is not called a gtfs failure (DuckDB's message
+  // names the repository path under ~/.gtfs-viz-cli/extensions/gtfs-1.1.0), and says to LOAD instead.
+  for (const sql of ["INSTALL spatial", "INSTALL json"]) {
+    await assert.rejects(runner.executeRows(dbPath, sql), (error) => {
+      assert.match(error.message, /no-extension-repository/, sql)
+      assert.doesNotMatch(error.message, /gtfs execution failed|FORCE INSTALL gtfs/, sql)
+      assert.match(error.message, /LOAD an installed extension instead/, sql)
+      return true
+    })
+  }
   // gtfs is never installed into DuckDB's extension directory, and the pinned file is unchanged.
   assert.deepEqual((await readdir(platformDirectory)).sort(), ["spatial.duckdb_extension", "spatial.duckdb_extension.info"])
   assert.equal(await sha256(pinnedFile), PINNED_GTFS_BUILDS[engine.platform].sha256)

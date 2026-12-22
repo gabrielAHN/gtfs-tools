@@ -6,6 +6,7 @@ import { buildDuckDbSessionSql } from "./config.js";
 import {
   PINNED_GTFS_SOURCE,
   PINNED_GTFS_VERSION,
+  PINNED_NO_REPOSITORY,
   checkPinnedGtfsDependencies,
   ensurePinnedGtfs,
   pinnedGtfsStartupArgs,
@@ -98,7 +99,7 @@ export const extensionStartupArgs = async (dbPath: string): Promise<string[]> =>
   (await extensionStartup(dbPath)).args;
 
 const gtfsGuidance = (message: string, repository: string) => {
-  if (/origin is different/i.test(message)) {
+  if (/extension ['"]gtfs['"] failed[^\n]*origin is different/i.test(message)) {
     return 'gtfs is already installed from a different repository. Run duckdb -c "FORCE INSTALL gtfs FROM community" to switch to the community build, or set GTFS_EXTENSION_REPOSITORY to the original repository. FORCE INSTALL is never run automatically.';
   }
   if (repository === PINNED_GTFS_SOURCE) {
@@ -196,9 +197,16 @@ export const runDuckDbCommand = async (args: string[]) => {
 // function (such as a Catalog Error for gtfs_validation_notices), which needs no install guidance. DuckDB's
 // "Failed to load 'gtfs', The file was built specifically for DuckDB version ..." names no extension.
 const GTFS_EXTENSION_FAILURE =
-  // "Installing extension 'gtfs' failed. The extension is already installed but the origin is different." names gtfs
-  // on its line; the same error for spatial (such as an INSTALL spatial under the pinned build) is not gtfs's.
   /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|Failed to (?:load|install|download)[^\n]*\bgtfs\b/i;
+
+// DuckDB's stderr as GTFS_EXTENSION_FAILURE reads it: the repositories an "origin is different" error names are
+// removed, and every other quoted path is cut to its file name. Paths under ~/.gtfs-viz-cli/extensions/gtfs-1.1.0
+// (the pinned build's no-extension-repository) say nothing about which extension failed, and the pinned file is
+// still named by its file name, gtfs.duckdb_extension.
+export const extensionFailureText = (stderr: string) =>
+  stderr
+    .replace(/repository\s+(?:'[^'\n]*'|"[^"\n]*")/gi, "repository")
+    .replace(/(['"])([^'"\n]*[\\/][^'"\n]*)\1/g, (_match, quote: string, value: string) => `${quote}${value.split(/[\\/]/).pop()}${quote}`);
 
 // `repository` is the gtfs repository the startup args install from; without it, the configured default.
 export const runDuckDb = async (args: string[], repository = configuredExtensionRepository()) => {
@@ -208,8 +216,15 @@ export const runDuckDb = async (args: string[], repository = configuredExtension
     const processError = error as DuckDbProcessError;
     // A DuckDB stopped by a signal keeps its error (and signal) for the caller's hint. The install guidance
     // is chosen from DuckDB's own stderr, never from a message that can hold the DUCKDB_BIN path.
-    if (processError.signal || !GTFS_EXTENSION_FAILURE.test(processError.stderr ?? "")) throw error;
-    throw new Error(`gtfs execution failed: ${processError.message}. ${gtfsGuidance(processError.message, repository)}`, { cause: error });
+    const stderr = processError.stderr ?? "";
+    if (!processError.signal && GTFS_EXTENSION_FAILURE.test(extensionFailureText(stderr))) {
+      throw new Error(`gtfs execution failed: ${processError.message}. ${gtfsGuidance(processError.message, repository)}`, { cause: error });
+    }
+    // An INSTALL in a process that loads the pinned build fails on purpose (its repository does not exist).
+    if (!processError.signal && repository === PINNED_GTFS_SOURCE && stderr.includes(PINNED_NO_REPOSITORY)) {
+      processError.message = `${processError.message.trim()}. With the pinned gtfs build, DuckDB runs with -unsigned, which checks no extension's signature, so it installs no extension: LOAD an installed extension instead, and install one with its signature checked with duckdb -c "INSTALL <name>".`;
+    }
+    throw error;
   }
 };
 

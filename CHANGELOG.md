@@ -83,10 +83,12 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   that process loads, spatial included. So before the first such process the CLI loads spatial in a DuckDB process
   that checks its signature, installing it once if it is missing (also for `validate`, which never uses it), and a
   spatial that fails the check stops the command. The `-unsigned` processes run with
-  `autoinstall_known_extensions` off and with no repository for an `INSTALL` without `FROM`, so they load only
-  extensions already installed and never download one. A process could still load an unsigned file it is asked to
-  load by path; the dashboard's SQL endpoint, which can already write files with `COPY`, still needs the session's
-  random id. `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
+  `autoinstall_known_extensions` off and with no repository for an `INSTALL` without `FROM`, so they download no
+  extension on their own, and an `INSTALL` there fails with a hint to `LOAD` the extension instead. SQL that names
+  a repository (`INSTALL … FROM`, `UPDATE EXTENSIONS`) in `query` would still download one without a signature
+  check. A process could still load an unsigned file it is asked to load by path; the dashboard's SQL endpoint,
+  which can already write files with `COPY`, still needs the session's random id.
+  `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
 
 ## [1.5.5] - 2026-11-05
 

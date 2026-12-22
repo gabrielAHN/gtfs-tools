@@ -148,13 +148,17 @@ const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 // check of every extension in the process, so that process must never download one: autoinstall is off, and the
 // default repository of an INSTALL without FROM (such as the dashboard's INSTALL spatial when LOAD spatial finds
 // none) is a directory that does not exist, so it fails without a request. LOAD by path never installs the file,
-// so a gtfs installed earlier from the community repository stays as it is. The import only loads spatial.
+// so a gtfs installed earlier from the community repository stays as it is. The import only loads spatial. SQL
+// that names a repository (INSTALL ... FROM, UPDATE EXTENSIONS) can still download, without a signature check.
+// The directory sits beside the pinned file, in the user's own home, never in a shared temporary directory where
+// another user could create it.
+export const PINNED_NO_REPOSITORY = "no-extension-repository";
 export const pinnedGtfsStartupArgs = (file: string) => [
   "-unsigned",
   "-cmd",
   "SET autoinstall_known_extensions = false",
   "-cmd",
-  `SET custom_extension_repository = ${sqlString(path.join(path.dirname(file), "no-extension-repository"))}`,
+  `SET custom_extension_repository = ${sqlString(path.join(path.dirname(file), PINNED_NO_REPOSITORY))}`,
   "-cmd",
   `LOAD ${sqlString(file)}`,
 ];
