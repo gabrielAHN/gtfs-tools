@@ -1,5 +1,6 @@
 import { getFlagString } from "../args.js";
 import { IMPORT_USAGE } from "../remote/source.js";
+import { VALIDATE_USAGE } from "../validate/usage.js";
 
 // The command name in every help text.
 const CLI = "gtfs-tools";
@@ -116,13 +117,79 @@ const commandHelp: Record<string, string> = {
          duckdb -c "CREATE PERSISTENT SECRET (TYPE s3, KEY_ID '…', SECRET '…', ENDPOINT 'minio.example.com:9000', URL_STYLE 'path', USE_SSL true)"
   Secret values are never printed or stored by ${CLI}.
 
-  The gtfs DuckDB extension installs from the DuckDB community repository, which
-  needs a DuckDB v2.0.0 CLI; GTFS_EXTENSION_REPOSITORY selects another repository.
+  ${CLI} loads the gtfs DuckDB extension 1.1.0 it pins (downloaded once from the
+  gtfs-duckdb v1.1.0 release, checked by SHA-256, loaded with duckdb -unsigned), which
+  needs a DuckDB v2.0.0 CLI. GTFS_EXTENSION_REPOSITORY=community installs the signed
+  build from the DuckDB community repository; a URL selects another repository.
 
   Examples:
     ${CLI} import /path/to/feed.zip
     ${CLI} import https://example.com/gtfs/feed.zip
     ${CLI} import s3://my-bucket/gtfs/feed.zip`,
+
+  validate: `${VALIDATE_USAGE} [flags]
+
+  Validate a GTFS feed with the gtfs DuckDB extension and print a summary by
+  rule. The rules port the MobilityData GTFS validator's rules for the 8 files
+  the extension imports: stops.txt, pathways.txt, routes.txt, trips.txt,
+  stop_times.txt, shapes.txt, calendar.txt and calendar_dates.txt. Other files
+  (agency, feed_info, frequencies, transfers, fares, flex, …) are not validated.
+  Validation never changes the imported dataset or the dashboard.
+
+  The statements of the extension's gtfs_validate_sql run one at a time, so
+  memory stays bounded, and DuckDB spills to a private temporary directory that
+  is removed afterwards. DuckDB uses its own default memory limit (80% of RAM)
+  unless GTFS_VIZ_DUCKDB_MEMORY_LIMIT sets one. On a machine shared with other
+  heavy processes, set a lower GTFS_VIZ_DUCKDB_MEMORY_LIMIT.
+  Very large feeds can need more free disk for the spill or fewer threads; with
+  a limit you set, a higher limit. GTFS_VIZ_DUCKDB_MEMORY_LIMIT,
+  GTFS_VIZ_DUCKDB_THREADS and GTFS_VIZ_DUCKDB_TEMP_DIRECTORY change these
+  (${CLI} help lists them). A
+  relative GTFS_VIZ_DUCKDB_TEMP_DIRECTORY resolves against the current
+  directory, and DuckDB's spill files can stay there after a failed run.
+
+  Arguments (one is required):
+    <feed.zip>        Path to a local GTFS zip file
+    <directory>       Path to a directory holding the GTFS .txt files
+    <https://…>       HTTP(S) URL of a GTFS zip, downloaded as for import
+    <s3://…>          S3 object (also s3a:// and s3n://), read through DuckDB
+    <r2://…>          Cloudflare R2 object, read through DuckDB
+  Remote feeds download and authenticate exactly as for import (${CLI} h import).
+  As the official validator does, only files at a zip's root are read, with
+  names compared without case; files in a folder of the zip are listed on
+  stderr and not read, and a GTFS file in a folder is an ERROR
+  (invalid_input_files_in_subfolder).
+
+  Flags:
+    --date YYYY-MM-DD       Date the feed is validated for (default: today)
+    --format table          Summary table by rule (default)
+    --format json           A report.json shaped like the MobilityData validator's:
+                            summary, then notices with every notice of each code
+    --format csv            One row per notice:
+                            code,severity,filename,csv_row_number,notice
+    --rules                 Instead of validating, list the notice codes validate
+                            can report: severity, code and summary; with
+                            --format json or csv also each notice's fields.
+                            Takes no feed and no --date.
+
+  Exit codes:
+    0  No ERROR notice (warnings and infos only, or no notices)
+    1  At least one ERROR notice
+    2  Validation could not run (usage error, unreadable source, download or
+       DuckDB failure)
+
+  Validation needs the gtfs extension 1.1.0 or later, the build ${CLI} pins.
+  The community repository serves gtfs 1.0.2 until it serves 1.1.0; then, with
+  GTFS_EXTENSION_REPOSITORY=community, update it with
+  duckdb -c "UPDATE EXTENSIONS (gtfs)"; ${CLI} never updates or reinstalls it itself.
+
+  Examples:
+    ${CLI} validate ./feed.zip
+    ${CLI} validate ./feed/ --date 2026-06-01
+    ${CLI} validate https://example.com/gtfs/feed.zip --format json > report.json
+    ${CLI} validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
+    ${CLI} validate --rules
+    ${CLI} validate --rules --format json > rules.json`,
 
   export: `${CLI} export [flags]
 
@@ -762,6 +829,11 @@ Import & Status:
   status                             Show dataset info and session state
   tables                             List available DuckDB tables
 
+Validate:
+  validate <feed.zip|directory|https://…|s3://…|r2://…>
+                                     Validate a feed (exit 1 on errors); --date, --format json|csv
+  validate --rules                   List the notice codes validate can report
+
 Data:
   stations [filters]                 Browse/lookup stations
   stops [filters]                    Browse/lookup stops
@@ -798,7 +870,7 @@ Version & Updates:
 
 DuckDB memory:
   GTFS_VIZ_DUCKDB_THREADS            Override the reduced worker count
-  GTFS_VIZ_DUCKDB_MEMORY_LIMIT       Override the host-aware memory cap
+  GTFS_VIZ_DUCKDB_MEMORY_LIMIT       Override DuckDB's default memory limit (80% of RAM)
   GTFS_VIZ_DUCKDB_TEMP_DIRECTORY     Override the persistent spill directory
 
 Help:
@@ -823,6 +895,12 @@ export const printExamples = () => {
   ${CLI} route "Red Line"
   ${CLI} trips --route R1 --data
   ${CLI} trip trip-123 --data
+
+Validate:
+  ${CLI} validate ./feed.zip
+  ${CLI} validate ./feed.zip --date 2026-06-01 --format json
+  ${CLI} validate https://example.com/gtfs/feed.zip --format csv
+  ${CLI} validate --rules
 
 Lookup & dashboard:
   ${CLI} station "Park Street"

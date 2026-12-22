@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { getNativeExtensionRepository } from "../duckdb/runner.js";
+import { clientExtensionRepository, getNativeExtensionRepository } from "../duckdb/runner.js";
 import { IMPORT_USAGE } from "../remote/source.js";
 
 export type StatusValue = "starting" | "dashboard-connected" | "importing" | "ready" | "error";
@@ -117,7 +117,8 @@ export const readDatasetState = async () => {
     }
   }
 
-  return { ...state, extensionRepository: await getNativeExtensionRepository(state.dbPath) };
+  // The dashboard installs gtfs from extensionRepository; for the pinned build there is none to install.
+  return { ...state, extensionRepository: clientExtensionRepository(await getNativeExtensionRepository(state.dbPath)) };
 };
 
 export const writeDatasetState = async (metadata: DatasetMetadata) => {

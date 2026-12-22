@@ -4,6 +4,92 @@ All notable changes to GTFS Tools (`@gabrielahn/gtfs-tools`) are documented in t
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version lists its changes under Added,
 Changed, Removed, Fixed and Security, and its GitHub release notes are that section.
 
+## [1.6.0] - 2026-12-22
+
+### Added
+- `validate <feed.zip|directory|https://…|s3://…|r2://…>` validates a feed with the gtfs DuckDB extension's
+  validation, which ports the MobilityData GTFS validator's rules for the 8 files the extension
+  imports (stops, pathways, routes, trips, stop_times, shapes, calendar, calendar_dates). It prints a summary
+  by rule, or with `--format json` a report shaped like the validator's `report.json` (every notice of each
+  code) and with `--format csv` one row per notice. `--date YYYY-MM-DD` sets the date validated for
+  (default: today).
+- `validate --rules` lists the notice codes `validate` can report (111 with gtfs 1.1.0), each with its
+  severity and the official validator's summary, from the extension's `gtfs_validation_rules()`. With
+  `--format json` it adds each notice's fields and their types, and with `--format csv` the field names.
+- `validate` exits 0 without ERROR notices, 1 with at least one and 2 when validation could not run. It
+  needs the gtfs extension 1.1.0 or later and says how to update an older one; it never updates it itself.
+- `validate` gets the validation's statements from the extension's `gtfs_validate_sql` and runs them one at
+  a time in a DuckDB session, each committed on its own, so DuckDB frees a working table as soon as a
+  statement replaces or empties it: memory stays bounded. Paris (an 809 MB `stop_times.txt`) validated in
+  17 s with a 4.3 GiB peak on a 16 GiB Apple M4 with a 4096MB memory limit and 2 threads; a machine with less
+  RAM gets a lower default limit and spills more. DuckDB spills into a private temporary directory in the
+  system's `TMPDIR` that is removed afterwards, also on Ctrl-C or SIGTERM, unless
+  `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` names another. A relative `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY` resolves
+  against the current directory, and DuckDB's spill files can stay there after a failed run. An
+  out-of-memory or temp-space error, or a DuckDB the system stops with SIGKILL (as when memory runs out),
+  names the memory limit and threads in use and how to change them (`GTFS_VIZ_DUCKDB_MEMORY_LIMIT`,
+  `GTFS_VIZ_DUCKDB_THREADS`, `GTFS_VIZ_DUCKDB_TEMP_DIRECTORY`). A DuckDB that crashes with another signal
+  keeps its own error message, followed by the signal's name.
+- Remote feeds download and authenticate as for `import`. A zip is read from a private temporary directory
+  that is removed afterwards, also on Ctrl-C or SIGTERM. Validation never changes the imported dataset or
+  the dashboard.
+- Zips are read as the official validator reads them: only files at the root, names compared without case
+  (the first of two such entries is read). Files in a folder of the zip are listed on stderr and not read,
+  and a GTFS file in a folder is reported as the validator's `invalid_input_files_in_subfolder` ERROR. A zip
+  with two entries of the same name is refused. With Node.js 18.15 or later, extraction stops before it
+  would leave less than 512 MiB free on the disk. A directory whose path has a control character is
+  refused; one whose path has `*`, `?` or `[`, which DuckDB reads as a file pattern, is validated through
+  links in a temporary directory.
+- The agent skill has a **Debug a notice** table: for the common kinds of `validate` notice, the fields to
+  read and the command that shows the data it is about (a service's calendar, a trip's stop times, its shape,
+  a route, a stop, a pathway), and how to find the row a row notice names.
+
+### Changed
+- The CLI loads the gtfs extension 1.1.0 by default, which the DuckDB community repository does not serve yet: on
+  first use it downloads the build for the DuckDB platform from the gtfs-duckdb v1.1.0 GitHub release (six DuckDB
+  v2.0.0 platforms) to `~/.gtfs-viz-cli/extensions/`, checks the download and the extension inside it against the
+  SHA-256s the CLI pins, and loads the file by path with `duckdb -unsigned`. DuckDB loads only extensions it
+  signed (its core and community builds), so this build is unsigned; the pinned SHA-256 is what stands for its
+  signature, and the cached file is checked again, once per CLI process, before it is loaded. A download that does
+  not match is neither saved nor loaded. The CLI never installs it into DuckDB's extension directory, so a gtfs
+  installed from the community repository stays as it is. `GTFS_EXTENSION_REPOSITORY=community` installs the
+  signed community build as before (gtfs 1.0.2, without validation, until the community repository serves 1.1.0),
+  and an `https://…` URL another repository. A dataset imported with 1.5.x keeps the community repository it was
+  imported with. A later release switches the default back to the community repository once it serves gtfs 1.1.0.
+- The bundled dashboard is built from the GTFS Viz release that adds validation (commit `6ded6b5`). Its
+  header's file button names the imported feed. Validation in the browser (the Validation page, and the
+  report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no Validation item,
+  its Validation page says to run `gtfs-tools validate`, and `validate` validates a feed from the command
+  line.
+- DuckDB sessions (`import`, the dashboard and `validate`) use DuckDB's own default memory limit (80% of the
+  RAM it detects, container limits included) instead of half the RAM capped at 4 GB.
+  `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` still sets a limit, and the out-of-memory and SIGKILL messages name the
+  limit in force. On a machine shared with other heavy processes, set a lower limit so that DuckDB spills
+  sooner.
+
+### Fixed
+- `import` reads a local zip whose name has `*`, `?` or `[` itself. `unzip` read such a name as a pattern of
+  zip names, so `feed[1].zip` read `feed1.zip`, and `feed*.zip` read every zip it matched, one after the
+  other. A GTFS file whose path in the zip has `*`, `?`, `[` or `\`, or starts with `-`, such as
+  `[a]/stops.txt`, is read as that entry alone too: `unzip` read the path as a pattern or as an option.
+- `query --sql` with several statements that return rows, such as `PRAGMA gtfs_validate(...)` then a `SELECT`,
+  prints the rows of the last statement that returns rows instead of failing to parse DuckDB's output.
+- An SQL error that names a gtfs table or function, such as a missing `gtfs_validation_notices`, no longer
+  ends with the advice to install the gtfs extension; only an error installing or loading it does.
+
+### Security
+- With the default gtfs build, every DuckDB process the CLI starts that loads gtfs (`import`, `validate`, `query`
+  and the dashboard's queries) runs with `-unsigned`, which turns off DuckDB's signature check for every extension
+  that process loads, spatial included. So before the first such process the CLI loads spatial in a DuckDB process
+  that checks its signature, installing it once if it is missing (also for `validate`, which never uses it), and a
+  spatial that fails the check stops the command. The `-unsigned` processes run with
+  `autoinstall_known_extensions` off and with no repository for an `INSTALL` without `FROM`, so they download no
+  extension on their own, and an `INSTALL` there fails with a hint to `LOAD` the extension instead. SQL that names
+  a repository (`INSTALL … FROM`, `UPDATE EXTENSIONS`) in `query` would still download one without a signature
+  check. A process could still load an unsigned file it is asked to load by path; the dashboard's SQL endpoint,
+  which can already write files with `COPY`, still needs the session's random id.
+  `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
+
 ## [1.5.5] - 2026-11-05
 
 ### Changed
@@ -200,6 +286,7 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - Imported datasets expire after 7 days; the dashboard server exits after 30 minutes without activity.
 - Importing a new feed stops a running dashboard session.
 
+[1.6.0]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.6.0
 [1.5.5]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.5
 [1.5.4]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.4
 [1.5.3]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.3

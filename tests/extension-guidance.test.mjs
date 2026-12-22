@@ -113,7 +113,7 @@ test("the CLI runner explains community and GTFS_EXTENSION_REPOSITORY when gtfs 
   t.after(() => rm(directory, { recursive: true, force: true }))
   const runnerPath = await bundleRunner(directory)
   const fake = await fakeDuckDb(directory, { stderr: "IO Error: Failed to download extension \"gtfs\" at URL \"http://extensions.duckdb.org/community/v1.5.4/osx_arm64/gtfs.duckdb_extension.gz\" (HTTP 404)\n", code: 1 })
-  withEnv(t, { DUCKDB_BIN: fake.file })
+  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: "community" })
   const runner = await import(`${pathToFileURL(runnerPath).href}?case=generic`)
   await assert.rejects(runner.runDuckDb([":memory:", "-c", "LOAD gtfs"]), (error) => {
     assert.match(error.message, /HTTP 404/)
@@ -184,12 +184,12 @@ test("the CLI runner explains FORCE INSTALL for a different origin and runs Duck
   assert.ok(!calls.flat().some((arg) => /FORCE INSTALL/i.test(arg)), JSON.stringify(calls))
 })
 
-test("an unconfigured import resolves and records the community repository", async (t) => {
+test("an import with GTFS_EXTENSION_REPOSITORY=community resolves and records the community repository", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const runnerPath = await bundleRunner(directory)
   const fake = await fakeDuckDb(directory, { stdout: "[]" })
-  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: undefined })
+  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: "community" })
   const runner = await import(`${pathToFileURL(runnerPath).href}?case=persist`)
   await mkdir(path.join(directory, "data"))
   const dbPath = path.join(directory, "data", "gtfs.duckdb")
@@ -198,4 +198,86 @@ test("an unconfigured import resolves and records the community repository", asy
   assert.deepEqual(JSON.parse(await readFile(`${dbPath}.extension.json`, "utf8")), { repository: "community" })
   const [call] = await fake.calls()
   assert.deepEqual(call.filter((arg, index) => call[index - 1] === "-cmd"), ["INSTALL gtfs FROM community", "LOAD gtfs"])
+})
+
+// DuckDB 2.0.0's errors (measured with the stock CLI and the pinned startup) for an INSTALL in a process that loads
+// the pinned build, whose repository is a directory under ~/.gtfs-viz-cli/extensions/gtfs-1.1.0 that does not exist.
+const NO_REPOSITORY = "/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/no-extension-repository"
+const pinnedInstallErrors = (repository, separator = "/") => ({
+  "spatial installed from core": `Invalid Input Error: Installing extension 'spatial' failed. The extension is already installed but the origin is different.\nCurrently installed extension is from repository 'http://extensions.duckdb.org', while the extension to be installed is from repository '${repository}'.\nTo solve this rerun this command with \`FORCE INSTALL\`\n`,
+  "spatial missing": `IO Error: Failed to install local extension "spatial", no access to the file at PATH "${[repository, "v2.0.0", "linux_amd64", "spatial.duckdb_extension"].join(separator)}"\n\n`,
+  "a built-in": `IO Error: Failed to install local extension "json", no access to the file at PATH "${[repository, "v2.0.0", "linux_amd64", "json.duckdb_extension"].join(separator)}"\n\n`,
+})
+const PINNED_INSTALL_ERRORS = pinnedInstallErrors(NO_REPOSITORY)
+// Homes whose quote pairs wrongly with DuckDB's quotes, so the repository path cannot be cut out of the message.
+const HOMES = {
+  plain: NO_REPOSITORY,
+  "a quote in the home": "/home/o'neil x/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/no-extension-repository",
+  "a Windows home with a quote": "C:\\Users\\O'Neil\\.gtfs-viz-cli\\extensions\\gtfs-1.1.0\\v2.0.0\\windows_amd64\\no-extension-repository",
+}
+
+test("an INSTALL under the pinned build is not reported as a gtfs failure, and says to LOAD instead", async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const runnerPath = await bundleRunner(directory)
+  withEnv(t, { GTFS_EXTENSION_REPOSITORY: undefined, DUCKDB_BIN: undefined })
+  for (const [home, repository] of Object.entries(HOMES)) {
+    const errors = pinnedInstallErrors(repository, repository.includes("\\") ? "\\" : "/")
+    for (const [name, stderr] of Object.entries(errors)) {
+      const label = `${home}: ${name}`
+      await mkdir(path.join(directory, label))
+      const fake = await fakeDuckDb(path.join(directory, label), { stderr, code: 1 })
+      process.env.DUCKDB_BIN = fake.file
+      const runner = await import(`${pathToFileURL(runnerPath).href}?case=pinned-${encodeURIComponent(label)}`)
+      await assert.rejects(runner.runDuckDb([":memory:", "-c", "INSTALL spatial"], "release"), (error) => {
+        assert.doesNotMatch(error.message, /gtfs execution failed|FORCE INSTALL gtfs|GTFS_EXTENSION_REPOSITORY/, label)
+        assert.match(error.message, /installs no extension \(FORCE INSTALL fails too\): LOAD an installed extension instead/, label)
+        assert.ok(error.stderr, "the DuckDB process error keeps its stderr")
+        return true
+      }, label)
+    }
+  }
+  // An INSTALL of gtfs itself there, and a failure of the pinned file in a home with a quote, are gtfs failures.
+  const gtfsErrors = {
+    "INSTALL gtfs": `IO Error: Failed to install local extension "gtfs", no access to the file at PATH "${NO_REPOSITORY}/v2.0.0/linux_amd64/gtfs.duckdb_extension"\n`,
+    "the pinned file": `IO Error: Extension "/home/o'neil x/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/gtfs.duckdb_extension" could not be loaded because its signature is either missing or invalid and unsigned extensions are disabled by configuration.\n`,
+  }
+  for (const [name, stderr] of Object.entries(gtfsErrors)) {
+    await mkdir(path.join(directory, name))
+    const fake = await fakeDuckDb(path.join(directory, name), { stderr, code: 1 })
+    process.env.DUCKDB_BIN = fake.file
+    const runner = await import(`${pathToFileURL(runnerPath).href}?case=pinned-gtfs-${encodeURIComponent(name)}`)
+    await assert.rejects(runner.runDuckDb([":memory:", "-c", "SELECT 1"], "release"), (error) => {
+      assert.match(error.message, /gtfs execution failed/, name)
+      assert.match(error.message, /pinned gtfs 1\.1\.0 build/, name)
+      assert.doesNotMatch(error.message, /LOAD an installed extension/, name)
+      return true
+    }, name)
+  }
+  // The same errors with the community build get no pinned-build hint.
+  const fake = await fakeDuckDb(path.join(directory, "plain: spatial missing"), { stderr: PINNED_INSTALL_ERRORS["spatial missing"], code: 1 })
+  process.env.DUCKDB_BIN = fake.file
+  const runner = await import(`${pathToFileURL(runnerPath).href}?case=pinned-community`)
+  await assert.rejects(runner.runDuckDb([":memory:", "-c", "INSTALL spatial"], "community"), (error) => {
+    assert.doesNotMatch(error.message, /gtfs execution failed|LOAD an installed extension/)
+    return true
+  })
+})
+
+test("a failure of the pinned gtfs file, named only by its path, is still a gtfs failure", async (t) => {
+  const { extensionFailureText } = await import(pathToFileURL(await bundleRunner(await (async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    return directory
+  })())).href)
+  const file = "/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/gtfs.duckdb_extension"
+  assert.equal(
+    extensionFailureText(`IO Error: Extension "${file}" could not be loaded because its signature is either missing or invalid`),
+    `IO Error: Extension "gtfs.duckdb_extension" could not be loaded because its signature is either missing or invalid`,
+  )
+  assert.equal(extensionFailureText(`Failed to load '${file}', The file was built specifically for DuckDB version 'v1.4.3'`), "Failed to load 'gtfs.duckdb_extension', The file was built specifically for DuckDB version 'v1.4.3'")
+  assert.equal(extensionFailureText(ORIGIN_DIFFERENT).split("\n")[1], "Currently installed extension is from repository, while the extension to be installed is from repository.")
+  assert.match(extensionFailureText(ORIGIN_DIFFERENT), /Installing extension 'gtfs' failed/)
+  assert.doesNotMatch(extensionFailureText(PINNED_INSTALL_ERRORS["spatial missing"]), /gtfs/)
+  assert.doesNotMatch(extensionFailureText(PINNED_INSTALL_ERRORS["spatial installed from core"]), /gtfs/)
 })

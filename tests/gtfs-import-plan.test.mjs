@@ -44,3 +44,28 @@ test('native downloaded import plan runs the extension import and no embedded ma
     assert.equal(/CREATE\s+(OR REPLACE\s+)?MACRO/i.test(sql), false);
   } finally { delete process.env.GTFS_EXTENSION_REPOSITORY; }
 });
+
+// Not in the gtfs-viz original: the pinned gtfs build runs DuckDB with -unsigned, where INSTALL would download
+// without a signature check, so its import plan only loads spatial (the runner installs it in a signed process).
+test('the import plan for the pinned gtfs build loads spatial and installs nothing', async () => {
+  const previous = process.env.GTFS_EXTENSION_REPOSITORY;
+  const dir = await mkdtemp(join(tmpdir(), 'gtfs-plan-'));
+  try {
+    const db = join(dir, 'data.duckdb');
+    delete process.env.GTFS_EXTENSION_REPOSITORY;
+    const { buildImportSteps } = await moduleAt('src/duckdb/import-sql.ts');
+    const pinned = await buildImportSteps({ databasePath: db, directory: dir });
+    assert.equal(pinned[0], 'LOAD spatial;');
+    assert.doesNotMatch(pinned.join('\n'), /INSTALL/);
+
+    process.env.GTFS_EXTENSION_REPOSITORY = 'community';
+    assert.equal((await buildImportSteps({ databasePath: db, directory: dir }))[0], 'INSTALL spatial; LOAD spatial;');
+    // A dataset that recorded the pinned build keeps it, whatever GTFS_EXTENSION_REPOSITORY says.
+    await writeFile(db + '.extension.json', JSON.stringify({ repository: 'release' }));
+    assert.equal((await buildImportSteps({ databasePath: db, directory: dir }))[0], 'LOAD spatial;');
+  } finally {
+    if (previous === undefined) delete process.env.GTFS_EXTENSION_REPOSITORY;
+    else process.env.GTFS_EXTENSION_REPOSITORY = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
+});

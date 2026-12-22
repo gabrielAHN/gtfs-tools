@@ -113,8 +113,18 @@ test("gtfs-viz is a git submodule; no release-asset lock or fetch script remains
   for (const gone of ["dashboard.lock.json", "scripts/fetch-dashboard.mjs"]) assert.equal(existsSync(path.join(root, gone)), false, gone)
   assert.match(pkg.scripts.dashboard ?? "", /scripts\/build-dashboard\.mjs/)
   assert.ok(!pkg.files.some((entry) => /gtfs-viz/.test(entry)), "the submodule is never published")
-  const gtfsDuckdb = spawnSync("git", ["grep", "-n", "-i", "github.com/gabrielAHN/gtfs-duckdb", "--", ":!tests/split.acceptance.test.mjs"], { cwd: root, encoding: "utf8" }).stdout
-  assert.equal(gtfsDuckdb, "", "no tie to the gtfs-duckdb repository")
+  // The one tie to the gtfs-duckdb repository is the gtfs 1.1.0 build gtfs-tools pins: its v1.1.0 release, named
+  // only by the pinned table and the docs and CI that describe it. No development build (main-latest) anywhere.
+  const pinnedOnly = new Set(["src/duckdb/pinned-gtfs.ts", "README.md", "CHANGELOG.md", "skills/gtfs-tools/SKILL.md", "skills/gtfs-tools/references/commands.md", ".github/workflows/ci.yml", "tests/pinned-gtfs.test.mjs"])
+  const ties = spawnSync("git", ["grep", "-n", "-i", "-o", "-E", "github\\.com/gabrielAHN/gtfs-duckdb[^ )`'\"]*", "--", ":!tests/split.acceptance.test.mjs"], { cwd: root, encoding: "utf8" }).stdout
+  for (const line of ties.split("\n").filter(Boolean)) {
+    const [file, , url] = line.split(":")
+    assert.ok(pinnedOnly.has(file), `only the pinned gtfs build ties gtfs-tools to gtfs-duckdb: ${line}`)
+    assert.match(url, /^github\.com\/gabrielAHN\/gtfs-duckdb\/releases\/(download|tag)\/v1\.1\.0(\/|$)/i, line)
+  }
+  assert.ok(ties.includes("src/duckdb/pinned-gtfs.ts:"), "the pinned table names the release")
+  const devBuilds = spawnSync("git", ["grep", "-n", "-i", "main-latest", "--", ":!tests/split.acceptance.test.mjs"], { cwd: root, encoding: "utf8" }).stdout
+  assert.equal(devBuilds, "", "no gtfs-duckdb development build")
 })
 
 test("build-dashboard installs a built gtfs-viz dashboard, without source maps", async () => {

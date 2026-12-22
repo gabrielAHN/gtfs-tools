@@ -61,13 +61,19 @@ if (!/INSTALL spatial/i.test(sql)) {
 
   const previousDuckDbBin = process.env.DUCKDB_BIN
   const previousRequestLog = process.env.FAKE_DUCKDB_REQUEST_LOG
+  const previousRepository = process.env.GTFS_EXTENSION_REPOSITORY
   process.env.DUCKDB_BIN = fakeDuckDb
   process.env.FAKE_DUCKDB_REQUEST_LOG = requestLog
+  // The fake answers every process with the spatial error, so gtfs installs from the community repository
+  // (INSTALL in the startup args) rather than the pinned build, whose startup first asks DuckDB its version.
+  process.env.GTFS_EXTENSION_REPOSITORY = "community"
   t.after(() => {
     if (previousDuckDbBin === undefined) delete process.env.DUCKDB_BIN
     else process.env.DUCKDB_BIN = previousDuckDbBin
     if (previousRequestLog === undefined) delete process.env.FAKE_DUCKDB_REQUEST_LOG
     else process.env.FAKE_DUCKDB_REQUEST_LOG = previousRequestLog
+    if (previousRepository === undefined) delete process.env.GTFS_EXTENSION_REPOSITORY
+    else process.env.GTFS_EXTENSION_REPOSITORY = previousRepository
   })
 
   const serverBundle = path.join(directory, "http-server.mjs")
