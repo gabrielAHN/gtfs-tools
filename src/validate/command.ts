@@ -74,7 +74,9 @@ const parseOptions = (args: Args): Options => {
     }
     return { rules: true, format: format as Format };
   }
-  if (args.positionals.length !== 1) throw new UsageError(`Usage: ${VALIDATE_USAGE} [--date YYYY-MM-DD] [--format table|json|csv]`);
+  if (args.positionals.length !== 1) {
+    throw new UsageError(`Usage: ${VALIDATE_USAGE} [--date YYYY-MM-DD] [--format table|json|csv], or ${VALIDATE_RULES_USAGE}`);
+  }
   const date = args.flags.date === undefined ? today() : args.flags.date;
   if (typeof date !== "string" || !isCalendarDate(date)) {
     throw new UsageError("Use --date YYYY-MM-DD with a real calendar date, such as --date 2026-06-01.");

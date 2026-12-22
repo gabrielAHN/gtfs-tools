@@ -130,6 +130,10 @@ export const runDuckDbCommand = async (args: string[]) => {
   }
 };
 
+// An error installing or loading the gtfs extension, as opposed to an error in SQL that names a gtfs table or
+// function (such as a Catalog Error for gtfs_validation_notices), which needs no install guidance.
+const GTFS_EXTENSION_FAILURE = /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|origin is different/i;
+
 // `repository` is the gtfs repository the startup args install from; without it, the configured default.
 export const runDuckDb = async (args: string[], repository = process.env.GTFS_EXTENSION_REPOSITORY || "community") => {
   try {
@@ -138,18 +142,45 @@ export const runDuckDb = async (args: string[], repository = process.env.GTFS_EX
     const processError = error as DuckDbProcessError;
     // A DuckDB stopped by a signal keeps its error (and signal) for the caller's hint. The install guidance
     // is chosen from DuckDB's own stderr, never from a message that can hold the DUCKDB_BIN path.
-    if (processError.signal || !/gtfs/i.test(processError.stderr ?? "")) throw error;
+    if (processError.signal || !GTFS_EXTENSION_FAILURE.test(processError.stderr ?? "")) throw error;
     throw new Error(`gtfs execution failed: ${processError.message}. ${gtfsGuidance(processError.message, repository)}`, { cause: error });
   }
+};
+
+// DuckDB's -json mode prints one JSON array per statement that returns rows (`[]` for none). SQL with several
+// statements, such as `PRAGMA gtfs_validate(...); SELECT * FROM gtfs_validation_notices`, gives the last one's rows.
+export const lastJsonResult = (stdout: string): Record<string, unknown>[] => {
+  const text = stdout.trim();
+  if (!text) return [];
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = 0;
+  let last = "";
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "[" || char === "{") {
+      if (depth === 0) start = index;
+      depth++;
+    } else if (char === "]" || char === "}") {
+      depth--;
+      if (depth === 0) last = text.slice(start, index + 1);
+    }
+  }
+  // Output that is not a sequence of complete JSON values keeps JSON.parse's own error.
+  return JSON.parse(depth === 0 && last ? last : text) as Record<string, unknown>[];
 };
 
 export const queryRows = async (dbPath: string, sql: string) => {
   const configuredSql = `${buildDuckDbSessionSql(dbPath)}\n${sql}`;
   const { repository, args } = await extensionStartup(dbPath);
   const { stdout } = await runDuckDb(["-bail", "-readonly", "-json", ...args, dbPath, "-c", configuredSql], repository);
-  const trimmed = stdout.trim();
-  if (!trimmed) return [];
-  return JSON.parse(trimmed) as Record<string, unknown>[];
+  return lastJsonResult(stdout);
 };
 
 export const executeRows = async (dbPath: string, sql: string) => {
