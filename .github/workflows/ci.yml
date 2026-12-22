@@ -114,6 +114,13 @@ jobs:
           extension="$HOME/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/gtfs.duckdb_extension"
           test -f "$extension"
           sha256sum "$extension"
+          # spatial was installed by a DuckDB process that checks signatures; gtfs never goes in DuckDB's directory.
+          ls "$HOME/.duckdb/extensions/v2.0.0/linux_amd64"
+          test -f "$HOME/.duckdb/extensions/v2.0.0/linux_amd64/spatial.duckdb_extension"
+          if ls "$HOME/.duckdb/extensions/v2.0.0/linux_amd64" | grep -q '^gtfs'; then
+            echo "::error::gtfs was installed into DuckDB's extension directory"
+            exit 1
+          fi
           echo "GTFS_EXTENSION=$extension" >> "$GITHUB_ENV"
 
       - name: Tests with the pinned gtfs extension (0 skipped)

@@ -37,7 +37,7 @@ const fixture = async (t, { body, status = 200, throws } = {}) => {
   const urls = []
   const fetch = async (url) => {
     urls.push(url)
-    if (throws) throw new Error(throws)
+    if (throws) throw typeof throws === "function" ? throws() : new Error(throws)
     const data = body ?? compressed
     return { ok: status >= 200 && status < 300, status, arrayBuffer: async () => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) }
   }
@@ -118,8 +118,16 @@ test("a failed download names the URL and the community opt-out", async (t) => {
     assert.match(error.message, /GTFS_EXTENSION_REPOSITORY=community/)
     return true
   })
-  const offline = await fixture(t, { throws: "getaddrinfo ENOTFOUND github.com" })
-  await assert.rejects((await loadPinned()).ensurePinnedGtfs(ENGINE, offline.options), /failed: getaddrinfo ENOTFOUND github\.com\. Set GTFS_EXTENSION_REPOSITORY=community/)
+  // As Node's fetch rejects offline: "fetch failed", the reason in its cause.
+  const offline = await fixture(t, {
+    throws: () => new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND github.com"), { code: "ENOTFOUND" }) }),
+  })
+  await assert.rejects(
+    (await loadPinned()).ensurePinnedGtfs(ENGINE, offline.options),
+    /failed: fetch failed \(ENOTFOUND: getaddrinfo ENOTFOUND github\.com\)\. Set GTFS_EXTENSION_REPOSITORY=community/,
+  )
+  const plain = await fixture(t, { throws: "getaddrinfo ENOTFOUND github.com" })
+  await assert.rejects((await loadPinned()).ensurePinnedGtfs(ENGINE, plain.options), /failed: getaddrinfo ENOTFOUND github\.com\. Set GTFS_EXTENSION_REPOSITORY=community/)
 })
 
 test("another DuckDB version or an unpinned platform fails before any download", async (t) => {
@@ -132,14 +140,22 @@ test("another DuckDB version or an unpinned platform fails before any download",
   assert.deepEqual(urls, [])
 })
 
-test("the DuckDB arguments load the checked file by path with -unsigned and never install", async () => {
+test("the DuckDB arguments load the checked file by path with -unsigned, never install and never download", async () => {
   const pinned = await loadPinned()
-  assert.deepEqual(pinned.pinnedGtfsStartupArgs("/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/osx_arm64/gtfs.duckdb_extension"), [
+  const args = pinned.pinnedGtfsStartupArgs("/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/osx_arm64/gtfs.duckdb_extension")
+  assert.deepEqual(args, [
     "-unsigned",
+    "-cmd",
+    "SET autoinstall_known_extensions = false",
     "-cmd",
     "LOAD '/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/osx_arm64/gtfs.duckdb_extension'",
   ])
-  assert.deepEqual(pinned.pinnedGtfsStartupArgs("/Users/o'neil/gtfs.duckdb_extension"), ["-unsigned", "-cmd", "LOAD '/Users/o''neil/gtfs.duckdb_extension'"])
+  // -unsigned turns off DuckDB's signature check for the whole process: autoinstall is off before anything loads.
+  assert.ok(args.indexOf("SET autoinstall_known_extensions = false") < args.findIndex((arg) => arg.startsWith("LOAD")))
+  assert.doesNotMatch(args.join("\n"), /INSTALL /)
+  assert.deepEqual(pinned.pinnedGtfsStartupArgs("/Users/o'neil/gtfs.duckdb_extension").slice(-2), ["-cmd", "LOAD '/Users/o''neil/gtfs.duckdb_extension'"])
+  // spatial is installed and loaded, so its signature is checked, in a process without -unsigned.
+  assert.equal(pinned.PINNED_GTFS_DEPENDENCIES_SQL, "INSTALL spatial; LOAD spatial;")
   // The default home is the user's.
   assert.equal(pinned.pinnedGtfsPath(ENGINE), path.join(os.homedir(), ".gtfs-viz-cli", "extensions", "gtfs-1.1.0", "v2.0.0", "osx_arm64", "gtfs.duckdb_extension"))
 })

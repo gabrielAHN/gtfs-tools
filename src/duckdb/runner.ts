@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createExtensionClient } from "../gtfs/client.js";
 import { buildDuckDbSessionSql } from "./config.js";
 import {
+  PINNED_GTFS_DEPENDENCIES_SQL,
   PINNED_GTFS_SOURCE,
   PINNED_GTFS_VERSION,
   ensurePinnedGtfs,
@@ -57,11 +58,34 @@ const duckDbEngine = () => {
   return engine;
 };
 
+// Before the first DuckDB process that loads the pinned build (which runs with -unsigned, so DuckDB checks no
+// extension's signature there): install spatial and load it in a process that checks signatures, once per
+// process. A spatial that fails DuckDB's check stops here, every time, instead of loading unchecked later.
+let dependencies: Promise<void> | undefined;
+const checkedDependencies = () => {
+  dependencies ??= runDuckDbCommand([":memory:", "-c", PINNED_GTFS_DEPENDENCIES_SQL]).then(
+    () => undefined,
+    (error: DuckDbProcessError) => {
+      throw new Error(
+        `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build with duckdb -unsigned, which turns off DuckDB's signature check, so it first installs and loads spatial in a DuckDB process that checks it, and that failed: ${error.message.trim()}. Nothing was loaded unchecked. Check the network and duckdb -c "INSTALL spatial; LOAD spatial" (DuckDB v2.0.0), or set GTFS_EXTENSION_REPOSITORY=community.`,
+        { cause: error },
+      );
+    },
+  );
+  dependencies.catch(() => {
+    dependencies = undefined;
+  });
+  return dependencies;
+};
+
 // The repository in use and the startup args that load gtfs from it. Building the client validates the
 // repository: "community" or an http(s) URL without credentials or query, installed with -cmd INSTALL.
 const repositoryStartup = async (repository: string) => {
   if (repository === PINNED_GTFS_SOURCE) {
-    return { repository, args: pinnedGtfsStartupArgs(await ensurePinnedGtfs(await duckDbEngine())) };
+    // The DuckDB version and platform are checked, and the build downloaded, before spatial is installed.
+    const file = await ensurePinnedGtfs(await duckDbEngine());
+    await checkedDependencies();
+    return { repository, args: pinnedGtfsStartupArgs(file) };
   }
   const args: string[] = [];
   const client = createExtensionClient({ query: async sql => { args.push("-cmd", sql); } }, { repository });
@@ -84,7 +108,7 @@ const gtfsGuidance = (message: string, repository: string) => {
     return 'gtfs is already installed from a different repository. Run duckdb -c "FORCE INSTALL gtfs FROM community" to switch to the community build, or set GTFS_EXTENSION_REPOSITORY to the original repository. FORCE INSTALL is never run automatically.';
   }
   if (repository === PINNED_GTFS_SOURCE) {
-    return `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build (checked by SHA-256, loaded with duckdb -unsigned); it needs a DuckDB v2.0.0 CLI (check duckdb --version). Set GTFS_EXTENSION_REPOSITORY=community to install the signed community build instead. No fallback was attempted.`;
+    return `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build (checked by SHA-256, loaded with duckdb -unsigned); it needs a DuckDB v2.0.0 CLI (check duckdb --version). Set GTFS_EXTENSION_REPOSITORY=community to install the signed community build instead (a dataset imported with the pinned build keeps it until it is imported again). No fallback was attempted.`;
   }
   if (repository === "community") {
     return "gtfs installs from the DuckDB community repository unless GTFS_EXTENSION_REPOSITORY selects another repository; community builds need a DuckDB v2.0.0 CLI (check duckdb --version). No fallback was attempted.";

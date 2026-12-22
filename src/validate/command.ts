@@ -104,7 +104,7 @@ const MISSING_FUNCTION = /(?:Table|Pragma) Function with name (gtfs_validate(?:_
 const tooOldExtension = (repository: string, name: string, cause: unknown) =>
   new Error(
     repository === "community"
-      ? `The loaded gtfs extension has no ${name} function: validation needs the gtfs extension 1.1.0 or later. Update it from the DuckDB community repository with duckdb -c "UPDATE EXTENSIONS (gtfs)", or unset GTFS_EXTENSION_REPOSITORY to use the gtfs 1.1.0 build gtfs-tools pins. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`
+      ? `The loaded gtfs extension has no ${name} function: validation needs the gtfs extension 1.1.0 or later. Unset GTFS_EXTENSION_REPOSITORY to use the gtfs 1.1.0 build gtfs-tools pins (a dataset imported with the community build keeps it until it is imported again). Once the DuckDB community repository serves gtfs 1.1.0, duckdb -c "UPDATE EXTENSIONS (gtfs)" updates the community build. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`
       : repository === PINNED_GTFS_SOURCE
         ? `The loaded gtfs extension has no ${name} function, although gtfs-tools pins gtfs ${PINNED_GTFS_VERSION}, which has it. Check that DUCKDB_BIN does not load another gtfs build.`
         : `The loaded gtfs extension has no ${name} function: validation needs the gtfs extension 1.1.0 or later. gtfs installs from ${repository} (GTFS_EXTENSION_REPOSITORY): install gtfs 1.1.0 or later from it. UPDATE EXTENSIONS and FORCE INSTALL are never run automatically.`,

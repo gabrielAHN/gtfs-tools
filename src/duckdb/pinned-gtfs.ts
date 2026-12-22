@@ -6,9 +6,11 @@ import { gunzipSync } from "node:zlib";
 
 // gtfs-tools' default gtfs extension until the DuckDB community repository serves gtfs 1.1.0: the build of the
 // gtfs-duckdb v1.1.0 tag (commit d179d66) attached to its GitHub release. DuckDB does not sign it, so the CLI
-// checks each download, and the cached file before every DuckDB process, against the SHA-256 pinned here, then
-// loads it by path with `duckdb -unsigned`. GTFS_EXTENSION_REPOSITORY=community selects the signed community
-// build instead.
+// checks each download, and the cached file once per gtfs-tools process before its first DuckDB process, against
+// the SHA-256 pinned here, then loads it by path with `duckdb -unsigned`. -unsigned turns off DuckDB's signature
+// check for every extension of that process, so those processes never download one (autoinstall off), and the
+// runner first installs and loads their other extension, spatial, in a process that checks signatures
+// (PINNED_GTFS_DEPENDENCIES_SQL). GTFS_EXTENSION_REPOSITORY=community selects the signed community build instead.
 export const PINNED_GTFS_SOURCE = "release";
 export const PINNED_GTFS_VERSION = "1.1.0";
 export const PINNED_GTFS_DUCKDB = "v2.0.0";
@@ -61,7 +63,8 @@ export type PinnedGtfsOptions = {
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
-const OPT_OUT = "Set GTFS_EXTENSION_REPOSITORY=community to install the signed gtfs build from the DuckDB community repository instead.";
+const OPT_OUT =
+  "Set GTFS_EXTENSION_REPOSITORY=community to install the signed gtfs build from the DuckDB community repository instead (gtfs 1.0.2, without validate, until it serves 1.1.0); a dataset imported with the pinned build keeps it until it is imported again.";
 
 // Where the verified extension is kept: ~/.gtfs-viz-cli/extensions/gtfs-1.1.0/<DuckDB version>/<platform>/.
 export const pinnedGtfsPath = (engine: DuckDbEngine, home = os.homedir()) =>
@@ -106,7 +109,11 @@ export const ensurePinnedGtfs = async (engine: DuckDbEngine, options: PinnedGtfs
     compressed = Buffer.from(await response.arrayBuffer());
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("Downloading gtfs")) throw error;
-    throw fail(error instanceof Error ? error.message : String(error), error);
+    // Node's fetch rejects with "fetch failed" and keeps the reason (ENOTFOUND, ECONNREFUSED, …) in its cause.
+    const cause = (error as { cause?: { code?: unknown; message?: unknown } } | undefined)?.cause;
+    const detail = [cause?.code, cause?.message].filter((part): part is string => typeof part === "string" && part !== "");
+    const message = error instanceof Error ? error.message : String(error);
+    throw fail(detail.length && !detail.every(part => message.includes(part)) ? `${message} (${detail.join(": ")})` : message, error);
   }
   const mismatch = () =>
     new Error(
@@ -137,6 +144,19 @@ export const ensurePinnedGtfs = async (engine: DuckDbEngine, options: PinnedGtfs
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-// The DuckDB CLI arguments that load the pinned file: -unsigned (DuckDB does not sign it), then LOAD by path, which
-// never installs it, so a gtfs installed earlier from the community repository stays as it is.
-export const pinnedGtfsStartupArgs = (file: string) => ["-unsigned", "-cmd", `LOAD ${sqlString(file)}`];
+// The DuckDB CLI arguments that load the pinned file: -unsigned (DuckDB does not sign it), autoinstall off so that
+// the process, which checks no extension's signature, never downloads one, then LOAD by path, which never installs
+// it, so a gtfs installed earlier from the community repository stays as it is. The startup has no INSTALL, and the
+// import's INSTALL spatial finds spatial installed by PINNED_GTFS_DEPENDENCIES_SQL, so it downloads nothing.
+export const pinnedGtfsStartupArgs = (file: string) => [
+  "-unsigned",
+  "-cmd",
+  "SET autoinstall_known_extensions = false",
+  "-cmd",
+  `LOAD ${sqlString(file)}`,
+];
+
+// Run in a DuckDB process without -unsigned before the first process that loads the pinned file: INSTALL downloads
+// spatial if it is missing (an installed extension is never downloaded again) and LOAD checks its signature, so the
+// -unsigned processes, whose own INSTALL spatial is then a no-op, only load a spatial DuckDB has checked.
+export const PINNED_GTFS_DEPENDENCIES_SQL = "INSTALL spatial; LOAD spatial;";

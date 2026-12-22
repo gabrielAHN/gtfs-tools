@@ -179,7 +179,8 @@ const commandHelp: Record<string, string> = {
        DuckDB failure)
 
   Validation needs the gtfs extension 1.1.0 or later, the build ${CLI} pins.
-  With GTFS_EXTENSION_REPOSITORY=community, update an older one with
+  The community repository serves gtfs 1.0.2 until it serves 1.1.0; then, with
+  GTFS_EXTENSION_REPOSITORY=community, update it with
   duckdb -c "UPDATE EXTENSIONS (gtfs)"; ${CLI} never updates or reinstalls it itself.
 
   Examples:
