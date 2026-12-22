@@ -6,8 +6,11 @@ import test from "node:test"
 
 const DOCS = ["../README.md", "../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]
 
+// The README lists the main features only; the skill and its command reference give the details.
+const DETAIL_DOCS = DOCS.filter((doc) => doc !== "../README.md")
+
 test("import docs say download and validation failures keep the dataset and DuckDB import failures clear it", async () => {
-  for (const doc of DOCS) {
+  for (const doc of DETAIL_DOCS) {
     const text = (await readFile(new URL(doc, import.meta.url), "utf8")).replace(/\s+/g, " ")
     assert.match(text, /download and validation failures \(not a zip, no `stops\.txt`\) leave the current dataset untouched/i, doc)
     assert.match(text, /a failure during the DuckDB import itself still clears it, as for local files/, doc)

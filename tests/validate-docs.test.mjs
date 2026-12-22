@@ -6,8 +6,9 @@ import test from "node:test"
 
 const read = async (doc) => (await readFile(new URL(doc, import.meta.url), "utf8")).replace(/\s+/g, " ")
 
-test("README, SKILL.md and commands.md document gtfs-tools validate", async () => {
-  for (const doc of ["../README.md", "../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]) {
+// The README lists the main features only; the skill and its command reference give the details.
+test("SKILL.md and commands.md document gtfs-tools validate", async () => {
+  for (const doc of ["../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]) {
     const text = await read(doc)
     assert.ok(text.includes("gtfs-tools validate <feed.zip|directory|https://…|s3://…|r2://…>"), `${doc}: usage`)
     for (const flag of ["--format json", "--format csv", "--date"]) assert.ok(text.includes(flag), `${doc}: ${flag}`)
@@ -16,22 +17,19 @@ test("README, SKILL.md and commands.md document gtfs-tools validate", async () =
   }
 })
 
-test("README has a Validate a feed section naming the covered files and what is not covered", async () => {
-  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8")
-  const section = /^## Validate a feed\n([\s\S]*?)(?=^## )/m.exec(readme)?.[1]
-  assert.ok(section, "## Validate a feed")
-  const text = section.replace(/\s+/g, " ")
-  assert.match(text, /MobilityData/)
+test("the README names validate and its rules; SKILL.md names the covered files and what is not covered", async () => {
+  const readme = await read("../README.md")
+  assert.match(readme, /\*\*Validate\*\*[^\n]{0,200}MobilityData GTFS validator[^\n]{0,200}summary, JSON or CSV/)
+  assert.match(readme, /```bash [^`]*gtfs-tools validate [^`]*```/, "example")
+  const text = await read("../skills/gtfs-tools/SKILL.md")
   for (const file of ["stops", "pathways", "routes", "trips", "stop_times", "shapes", "calendar", "calendar_dates"]) {
     assert.match(text, new RegExp(`\\b${file}\\b`), file)
   }
   for (const file of ["agency", "feed_info", "frequencies", "transfers", "fares", "flex"]) assert.match(text, new RegExp(`\\b${file}\\b`), file)
-  assert.match(section, /```bash\n[\s\S]*gtfs-tools validate [\s\S]*```/, "examples")
 })
 
 test("the docs say validation runs its statements one at a time, where DuckDB spills, and the memory settings", async () => {
-  const readme = await readFile(new URL("../README.md", import.meta.url), "utf8")
-  const section = (/^## Validate a feed\n([\s\S]*?)(?=^## )/m.exec(readme)?.[1] ?? "").replace(/\s+/g, " ")
+  const section = await read("../skills/gtfs-tools/references/commands.md")
   assert.match(section, /gtfs_validate_sql/)
   assert.match(section, /one at a time/)
   assert.match(section, /Paris/)
@@ -41,9 +39,7 @@ test("the docs say validation runs its statements one at a time, where DuckDB sp
     assert.match(text, /one at a time/, `${doc}: statements one at a time`)
     assert.match(text, /private temporary directory/, `${doc}: spill directory`)
   }
-  for (const doc of [section, await read("../skills/gtfs-tools/references/commands.md")]) {
-    for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_THREADS", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(doc.includes(name), name)
-  }
+  for (const name of ["GTFS_VIZ_DUCKDB_MEMORY_LIMIT", "GTFS_VIZ_DUCKDB_THREADS", "GTFS_VIZ_DUCKDB_TEMP_DIRECTORY"]) assert.ok(section.includes(name), name)
   // No doc still says validation runs the pragma.
   for (const doc of ["../README.md", "../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]) {
     assert.doesNotMatch(await read(doc), /gtfs_validate` pragma/, doc)
@@ -66,6 +62,7 @@ test("the docs give DuckDB's own default memory limit, not the old cap of half t
   const oldDefaultInChangelog = /default: half the RAM|at the defaults \(4096MB/
   for (const [name, text] of Object.entries(docs)) {
     assert.doesNotMatch(text, name === "CHANGELOG.md 1.6.0" ? oldDefaultInChangelog : oldDefault, name)
-    assert.match(text, /DuckDB's own default memory limit[ ,(]*80% of (?:the )?RAM/, name)
+    // The README leaves memory settings to the docs; it only must not give the old default.
+    if (name !== "README.md") assert.match(text, /DuckDB's own default memory limit[ ,(]*80% of (?:the )?RAM/, name)
   }
 })
