@@ -59,6 +59,10 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   zip names, so `feed[1].zip` read `feed1.zip`, and `feed*.zip` read every zip it matched, one after the
   other. A GTFS file whose path in the zip has `*`, `?`, `[` or `\`, or starts with `-`, such as
   `[a]/stops.txt`, is read as that entry alone too: `unzip` read the path as a pattern or as an option.
+- `query --sql` with several statements that return rows, such as `PRAGMA gtfs_validate(...)` then a `SELECT`,
+  prints the last statement's rows instead of failing to parse DuckDB's output.
+- An SQL error that names a gtfs table or function, such as a missing `gtfs_validation_notices`, no longer
+  ends with the advice to install the gtfs extension; only an error installing or loading it does.
 
 ## [1.5.5] - 2026-11-05
 
