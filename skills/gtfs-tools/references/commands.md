@@ -48,7 +48,7 @@ gtfs-tools clean                      # Stop daemon and remove all local data
 
 Remote feeds download to `~/.gtfs-viz-cli/downloads/`, must be zip archives and are deleted after the import. Never put credentials in a URL: URLs with a user name or password are refused, and so is an unencoded `@` in an http(s) URL path (percent-encode it as `%40`). Download and validation failures (not a zip, no `stops.txt`) leave the current dataset untouched; a failure during the DuckDB import itself still clears it, as for local files. `s3://`/`r2://` authenticate with DuckDB secrets: a matching (persistent) secret, else for `s3://` AWS env vars/profile/SSO via `credential_chain`, else anonymous. `r2://` needs `CREATE PERSISTENT SECRET (TYPE r2, KEY_ID …, SECRET …, ACCOUNT_ID …)`; MinIO/S3-compatible stores need an s3 secret with `ENDPOINT`. See `gtfs-tools h import`.
 
-The `gtfs` extension installs from the DuckDB community repository (needs a DuckDB v2.0.0 CLI) unless `GTFS_EXTENSION_REPOSITORY` selects another repository.
+The CLI loads the gtfs 1.1.0 build it pins (downloaded once from the gtfs-duckdb v1.1.0 release, checked by SHA-256, loaded with `duckdb -unsigned`; needs a DuckDB v2.0.0 CLI). `GTFS_EXTENSION_REPOSITORY=community` installs the signed build from the DuckDB community repository instead, and an `https://…` URL selects another repository.
 
 ## Validate
 

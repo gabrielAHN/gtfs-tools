@@ -127,7 +127,10 @@ const setup = async (t) => {
   const statementsStderrFile = path.join(root, "statements-stderr.txt")
   const env = { ...process.env, HOME: home, TMPDIR: tmp, DUCKDB_BIN: fake, FAKE_DUCKDB_LOG: log }
   delete env.AI_AGENT
-  delete env.GTFS_EXTENSION_REPOSITORY
+  // The fake DuckDB answers every process the same way, so these runs install gtfs from the community repository
+  // (INSTALL in the startup args) rather than the pinned build, whose download extension-source and pinned-gtfs
+  // tests cover.
+  env.GTFS_EXTENSION_REPOSITORY = "community"
   // The memory and thread defaults must not come from the developer's shell; tests that need a value pass it.
   delete env.GTFS_VIZ_DUCKDB_MEMORY_LIMIT
   delete env.GTFS_VIZ_DUCKDB_THREADS

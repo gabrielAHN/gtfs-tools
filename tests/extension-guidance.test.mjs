@@ -113,7 +113,7 @@ test("the CLI runner explains community and GTFS_EXTENSION_REPOSITORY when gtfs 
   t.after(() => rm(directory, { recursive: true, force: true }))
   const runnerPath = await bundleRunner(directory)
   const fake = await fakeDuckDb(directory, { stderr: "IO Error: Failed to download extension \"gtfs\" at URL \"http://extensions.duckdb.org/community/v1.5.4/osx_arm64/gtfs.duckdb_extension.gz\" (HTTP 404)\n", code: 1 })
-  withEnv(t, { DUCKDB_BIN: fake.file })
+  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: "community" })
   const runner = await import(`${pathToFileURL(runnerPath).href}?case=generic`)
   await assert.rejects(runner.runDuckDb([":memory:", "-c", "LOAD gtfs"]), (error) => {
     assert.match(error.message, /HTTP 404/)
@@ -184,12 +184,12 @@ test("the CLI runner explains FORCE INSTALL for a different origin and runs Duck
   assert.ok(!calls.flat().some((arg) => /FORCE INSTALL/i.test(arg)), JSON.stringify(calls))
 })
 
-test("an unconfigured import resolves and records the community repository", async (t) => {
+test("an import with GTFS_EXTENSION_REPOSITORY=community resolves and records the community repository", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-guidance-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const runnerPath = await bundleRunner(directory)
   const fake = await fakeDuckDb(directory, { stdout: "[]" })
-  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: undefined })
+  withEnv(t, { DUCKDB_BIN: fake.file, GTFS_EXTENSION_REPOSITORY: "community" })
   const runner = await import(`${pathToFileURL(runnerPath).href}?case=persist`)
   await mkdir(path.join(directory, "data"))
   const dbPath = path.join(directory, "data", "gtfs.duckdb")

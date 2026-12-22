@@ -117,8 +117,10 @@ const commandHelp: Record<string, string> = {
          duckdb -c "CREATE PERSISTENT SECRET (TYPE s3, KEY_ID '…', SECRET '…', ENDPOINT 'minio.example.com:9000', URL_STYLE 'path', USE_SSL true)"
   Secret values are never printed or stored by ${CLI}.
 
-  The gtfs DuckDB extension installs from the DuckDB community repository, which
-  needs a DuckDB v2.0.0 CLI; GTFS_EXTENSION_REPOSITORY selects another repository.
+  ${CLI} loads the gtfs DuckDB extension 1.1.0 it pins (downloaded once from the
+  gtfs-duckdb v1.1.0 release, checked by SHA-256, loaded with duckdb -unsigned), which
+  needs a DuckDB v2.0.0 CLI. GTFS_EXTENSION_REPOSITORY=community installs the signed
+  build from the DuckDB community repository; a URL selects another repository.
 
   Examples:
     ${CLI} import /path/to/feed.zip
@@ -176,9 +178,9 @@ const commandHelp: Record<string, string> = {
     2  Validation could not run (usage error, unreadable source, download or
        DuckDB failure)
 
-  Validation needs the gtfs extension 1.1.0 or later. With the community
-  repository, update an older one with duckdb -c "UPDATE EXTENSIONS (gtfs)";
-  ${CLI} never updates or reinstalls it itself.
+  Validation needs the gtfs extension 1.1.0 or later, the build ${CLI} pins.
+  With GTFS_EXTENSION_REPOSITORY=community, update an older one with
+  duckdb -c "UPDATE EXTENSIONS (gtfs)"; ${CLI} never updates or reinstalls it itself.
 
   Examples:
     ${CLI} validate ./feed.zip

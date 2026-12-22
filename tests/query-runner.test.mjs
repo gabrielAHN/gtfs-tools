@@ -12,7 +12,7 @@ import { build } from "esbuild"
 let loads = 0
 
 // The runner bundled with DUCKDB_BIN (read when the module loads) set to a fake DuckDB CLI that prints `stdout` and
-// `stderr` and exits with `code`, whatever it is asked; GTFS_EXTENSION_REPOSITORY unset (community).
+// `stderr` and exits with `code`, whatever it is asked; GTFS_EXTENSION_REPOSITORY=community.
 const loadRunner = async (t, { stdout = "", stderr = "", code = 0 } = {}) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-query-runner-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -32,7 +32,7 @@ const loadRunner = async (t, { stdout = "", stderr = "", code = 0 } = {}) => {
     }
   })
   process.env.DUCKDB_BIN = fake
-  delete process.env.GTFS_EXTENSION_REPOSITORY
+  process.env.GTFS_EXTENSION_REPOSITORY = "community"
   const runner = await import(`${pathToFileURL(outfile).href}?load=${++loads}`)
   return { runner, dbPath: path.join(directory, "db.duckdb") }
 }

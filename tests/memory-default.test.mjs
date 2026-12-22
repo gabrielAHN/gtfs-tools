@@ -67,7 +67,9 @@ test("the dashboard/import runner sends the same session SQL: no memory_limit by
   )
   await chmod(fake, 0o755)
   const sqlOf = async (name, limit) => {
-    await withEnv(t, { DUCKDB_BIN: fake, GTFS_VIZ_DUCKDB_MEMORY_LIMIT: limit, GTFS_VIZ_DUCKDB_TEMP_DIRECTORY: undefined }, async () => {
+    // The fake answers "[]" to every process, so gtfs comes from the community repository (startup INSTALL), not
+    // the pinned build, whose startup first asks DuckDB its version and platform.
+    await withEnv(t, { DUCKDB_BIN: fake, GTFS_VIZ_DUCKDB_MEMORY_LIMIT: limit, GTFS_VIZ_DUCKDB_TEMP_DIRECTORY: undefined, GTFS_EXTENSION_REPOSITORY: "community" }, async () => {
       const runner = await import(`${pathToFileURL(runnerPath).href}?case=${name}`)
       await runner.queryRows(path.join(directory, "db.duckdb"), "SELECT 1;")
     })

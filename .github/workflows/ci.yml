@@ -69,7 +69,7 @@ jobs:
           '
 
   extension-integration:
-    name: DuckDB integration (community gtfs)
+    name: DuckDB integration (pinned gtfs 1.1.0)
     needs: build
     runs-on: ubuntu-24.04
     env:
@@ -88,26 +88,35 @@ jobs:
           node-version: '22'
           cache: npm
 
-      # The gtfs extension comes from the DuckDB community repository (signed), the same source the CLI
-      # installs from by default. It goes in its own directory so the dependency cache holds only
-      # spatial, httpfs and aws.
-      - name: Install DuckDB CLI v2.0.0, spatial, httpfs, aws and the community gtfs extension
+      - name: Install DuckDB CLI v2.0.0, spatial, httpfs and aws
         run: |
           mkdir -p build/duckdb-cli
           curl -fsSL -o build/duckdb-cli/cli.tar.gz https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-linux-amd64.tar.gz
           tar -xzf build/duckdb-cli/cli.tar.gz -C build/duckdb-cli
           echo "$GITHUB_WORKSPACE/build/duckdb-cli" >> "$GITHUB_PATH"
           "$DUCKDB_BIN" :memory: -c "SET extension_directories=['$GITHUB_WORKSPACE/build/deps']; INSTALL spatial; INSTALL httpfs; INSTALL aws; SELECT version(); PRAGMA platform;"
-          "$DUCKDB_BIN" :memory: -c "SET extension_directories=['$GITHUB_WORKSPACE/build/gtfs']; INSTALL gtfs FROM community; SELECT extension_name, extension_version, installed_from FROM duckdb_extensions() WHERE extension_name = 'gtfs';"
           echo "GTFS_DEPENDENCY_CACHE=$GITHUB_WORKSPACE/build/deps" >> "$GITHUB_ENV"
-          echo "GTFS_EXTENSION=$GITHUB_WORKSPACE/build/gtfs/v2.0.0/linux_amd64/gtfs.duckdb_extension" >> "$GITHUB_ENV"
-          test -f "$GITHUB_WORKSPACE/build/gtfs/v2.0.0/linux_amd64/gtfs.duckdb_extension"
 
       - run: npm ci
       # The tests need the CLI bundle (dist/index.js), not the dashboard.
       - run: npm run build:cli
 
-      - name: Tests with the community gtfs extension (0 skipped)
+      # The gtfs extension is the gtfs 1.1.0 build the CLI pins (the gtfs-duckdb v1.1.0 release, checked by
+      # SHA-256), fetched the way a user's first run fetches it: the CLI with no GTFS_EXTENSION_REPOSITORY, in a
+      # fresh HOME. The integration tests then load that checked file.
+      - name: Fetch and load the pinned gtfs build with the CLI's defaults
+        run: |
+          export HOME="$RUNNER_TEMP/pinned-home"
+          mkdir -p "$HOME"
+          unset GTFS_EXTENSION_REPOSITORY
+          node dist/index.js validate --rules > "$RUNNER_TEMP/rules.txt"
+          head -5 "$RUNNER_TEMP/rules.txt"
+          extension="$HOME/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/linux_amd64/gtfs.duckdb_extension"
+          test -f "$extension"
+          sha256sum "$extension"
+          echo "GTFS_EXTENSION=$extension" >> "$GITHUB_ENV"
+
+      - name: Tests with the pinned gtfs extension (0 skipped)
         run: |
           node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/tests.tap" tests/*.test.mjs
           grep -E '^# (tests|pass|fail|skipped|skip) ' "$RUNNER_TEMP/tests.tap"

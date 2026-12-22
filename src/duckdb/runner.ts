@@ -3,11 +3,23 @@ import type { ChildProcess } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createExtensionClient } from "../gtfs/client.js";
 import { buildDuckDbSessionSql } from "./config.js";
+import {
+  PINNED_GTFS_SOURCE,
+  PINNED_GTFS_VERSION,
+  ensurePinnedGtfs,
+  pinnedGtfsStartupArgs,
+  type DuckDbEngine,
+} from "./pinned-gtfs.js";
 
 const duckdbBin = process.env.DUCKDB_BIN || "duckdb";
 
+// Where gtfs comes from when nothing is recorded for a dataset: GTFS_EXTENSION_REPOSITORY, else the gtfs 1.1.0 build
+// gtfs-tools pins ("release", see pinned-gtfs.ts).
+export const configuredExtensionRepository = () => process.env.GTFS_EXTENSION_REPOSITORY || PINNED_GTFS_SOURCE;
+
 // Repository precedence: the one recorded at import (<db>.extension.json), then
-// GTFS_EXTENSION_REPOSITORY, then the DuckDB community repository (signed; needs DuckDB v2.0.0).
+// GTFS_EXTENSION_REPOSITORY, then the pinned gtfs 1.1.0 build. "community" is the DuckDB community
+// repository (signed; needs DuckDB v2.0.0).
 export const getNativeExtensionRepository = async (dbPath: string): Promise<string> => {
   let stored: string | undefined;
   try {
@@ -16,12 +28,41 @@ export const getNativeExtensionRepository = async (dbPath: string): Promise<stri
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  return stored ?? (process.env.GTFS_EXTENSION_REPOSITORY || "community");
+  return stored ?? configuredExtensionRepository();
 };
 
-// The repository in use and the -cmd startup args that install and load gtfs from it. Building the
-// client validates the repository: "community" or an http(s) URL without credentials or query.
+// The repository a client in the dashboard installs gtfs from: none for the pinned build, which every DuckDB process
+// gtfs-tools starts has already loaded (the dashboard's LOAD gtfs is then a no-op).
+export const clientExtensionRepository = (repository: string) =>
+  repository === PINNED_GTFS_SOURCE ? undefined : repository;
+
+// The DuckDB CLI's version and platform, asked once per process.
+let engine: Promise<DuckDbEngine> | undefined;
+const duckDbEngine = () => {
+  engine ??= runDuckDbCommand([
+    "-json",
+    ":memory:",
+    "-c",
+    "SELECT version() AS version, (SELECT platform FROM pragma_platform()) AS platform",
+  ]).then(({ stdout }) => {
+    const [row] = lastJsonResult(stdout);
+    if (typeof row?.version !== "string" || typeof row?.platform !== "string") {
+      throw new Error(`The DuckDB CLI did not report its version and platform: ${stdout.trim().slice(0, 200)}`);
+    }
+    return { version: row.version, platform: row.platform };
+  });
+  engine.catch(() => {
+    engine = undefined;
+  });
+  return engine;
+};
+
+// The repository in use and the startup args that load gtfs from it. Building the client validates the
+// repository: "community" or an http(s) URL without credentials or query, installed with -cmd INSTALL.
 const repositoryStartup = async (repository: string) => {
+  if (repository === PINNED_GTFS_SOURCE) {
+    return { repository, args: pinnedGtfsStartupArgs(await ensurePinnedGtfs(await duckDbEngine())) };
+  }
   const args: string[] = [];
   const client = createExtensionClient({ query: async sql => { args.push("-cmd", sql); } }, { repository });
   await client.install();
@@ -32,8 +73,8 @@ const repositoryStartup = async (repository: string) => {
 const extensionStartup = async (dbPath: string) => repositoryStartup(await getNativeExtensionRepository(dbPath));
 
 // The same startup for a run with no dataset, such as validation (no <db>.extension.json exists):
-// GTFS_EXTENSION_REPOSITORY, then community.
-export const defaultExtensionStartup = () => repositoryStartup(process.env.GTFS_EXTENSION_REPOSITORY || "community");
+// GTFS_EXTENSION_REPOSITORY, then the pinned build.
+export const defaultExtensionStartup = () => repositoryStartup(configuredExtensionRepository());
 
 export const extensionStartupArgs = async (dbPath: string): Promise<string[]> =>
   (await extensionStartup(dbPath)).args;
@@ -41,6 +82,9 @@ export const extensionStartupArgs = async (dbPath: string): Promise<string[]> =>
 const gtfsGuidance = (message: string, repository: string) => {
   if (/origin is different/i.test(message)) {
     return 'gtfs is already installed from a different repository. Run duckdb -c "FORCE INSTALL gtfs FROM community" to switch to the community build, or set GTFS_EXTENSION_REPOSITORY to the original repository. FORCE INSTALL is never run automatically.';
+  }
+  if (repository === PINNED_GTFS_SOURCE) {
+    return `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build (checked by SHA-256, loaded with duckdb -unsigned); it needs a DuckDB v2.0.0 CLI (check duckdb --version). Set GTFS_EXTENSION_REPOSITORY=community to install the signed community build instead. No fallback was attempted.`;
   }
   if (repository === "community") {
     return "gtfs installs from the DuckDB community repository unless GTFS_EXTENSION_REPOSITORY selects another repository; community builds need a DuckDB v2.0.0 CLI (check duckdb --version). No fallback was attempted.";
@@ -137,7 +181,7 @@ const GTFS_EXTENSION_FAILURE =
   /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|origin is different|Failed to (?:load|install|download)[^\n]*\bgtfs\b/i;
 
 // `repository` is the gtfs repository the startup args install from; without it, the configured default.
-export const runDuckDb = async (args: string[], repository = process.env.GTFS_EXTENSION_REPOSITORY || "community") => {
+export const runDuckDb = async (args: string[], repository = configuredExtensionRepository()) => {
   try {
     return await runDuckDbCommand(args);
   } catch (error) {
@@ -208,7 +252,8 @@ export const executeSqlFile = async (dbPath: string, _sqlPath: string, importSte
 
 export const refreshDownloadedDataset = async (dbPath: string): Promise<boolean> => {
   const repository = await getNativeExtensionRepository(dbPath);
-  const client = createExtensionClient({ query: sql => executeRows(dbPath, sql) }, { repository });
+  // The client only runs PRAGMA gtfs_refresh; executeRows loads gtfs from the dataset's repository.
+  const client = createExtensionClient({ query: sql => executeRows(dbPath, sql) }, { repository: clientExtensionRepository(repository) });
   await client.refresh();
   return true;
 };

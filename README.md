@@ -21,8 +21,12 @@ npm install -g @gabrielahn/gtfs-tools      # command: gtfs-tools
 ```
 
 You need Node.js 18+ and the [DuckDB CLI](https://duckdb.org/docs/installation) **v2.0.0**, either on
-`PATH` or set as `DUCKDB_BIN`. On first use the CLI runs `INSTALL gtfs FROM community`. To install from
-a different signed repository, set `GTFS_EXTENSION_REPOSITORY`.
+`PATH` or set as `DUCKDB_BIN`. On first use the CLI downloads the gtfs 1.1.0 build for your platform from the
+[gtfs-duckdb v1.1.0 release](https://github.com/gabrielAHN/gtfs-duckdb/releases/tag/v1.1.0) to
+`~/.gtfs-viz-cli/extensions/`, checks it against the SHA-256 the CLI pins, and loads it with
+`duckdb -unsigned`, because DuckDB signs only the builds in its community repository. It does this until the
+community repository serves gtfs 1.1.0. Set `GTFS_EXTENSION_REPOSITORY=community` to install the signed community
+build instead (`INSTALL gtfs FROM community`), or to an `https://…` repository to use another one.
 
 ## Quick start
 
@@ -92,8 +96,9 @@ gtfs-tools validate --rules                                       # the notice c
   is the validator's `invalid_input_files_in_subfolder` ERROR. A zip with two entries of the same name is
   refused. With Node.js 18.15 or later, extraction stops before it would leave less than 512 MiB free on the
   temporary directory's disk.
-- **Extension:** it needs the gtfs extension 1.1.0 or later. Update an older one from the community
-  repository with `duckdb -c "UPDATE EXTENSIONS (gtfs)"`; the CLI never updates it itself.
+- **Extension:** it needs the gtfs extension 1.1.0 or later, the build the CLI pins. With
+  `GTFS_EXTENSION_REPOSITORY=community`, update an older one with `duckdb -c "UPDATE EXTENSIONS (gtfs)"`; the
+  CLI never updates it itself.
 - **Memory:** the CLI gets the validation's statements from the extension's `gtfs_validate_sql` and runs
   them one at a time, each committed on its own, so DuckDB frees each working table as soon as a statement
   replaces or empties it, and memory stays bounded: Paris (an 809 MB `stop_times.txt`) validated in 17 s

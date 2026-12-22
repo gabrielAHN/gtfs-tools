@@ -45,6 +45,17 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   a route, a stop, a pathway), and how to find the row a row notice names.
 
 ### Changed
+- The CLI loads the gtfs extension 1.1.0 by default, which the DuckDB community repository does not serve yet:
+  on first use it downloads the build for the DuckDB platform from the gtfs-duckdb v1.1.0 GitHub release (six
+  DuckDB v2.0.0 platforms) to `~/.gtfs-viz-cli/extensions/`, checks the download and the extension inside it against
+  the SHA-256s the CLI pins, and loads the file by path with `duckdb -unsigned`. DuckDB signs only community
+  builds, so this build is unsigned; the pinned SHA-256 is what stands for its signature, and the cached file
+  is checked again before it is loaded. A download that does not match is neither saved nor loaded. The CLI
+  never installs it into DuckDB's extension directory, so a gtfs installed from the community repository stays
+  as it is. `GTFS_EXTENSION_REPOSITORY=community` installs the signed community build as before (gtfs 1.0.2,
+  without validation, until the community repository serves 1.1.0), and an `https://…` URL another
+  repository. A dataset imported with 1.5.x keeps the community repository it was imported with. A later
+  release switches the default back to the community repository once it serves gtfs 1.1.0.
 - The bundled dashboard is built from the GTFS Viz release that adds validation (commit `6ded6b5`). Its
   header's file button names the imported feed. Validation in the browser (the Validation page, and the
   report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no Validation item,
@@ -65,6 +76,12 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   prints the rows of the last statement that returns rows instead of failing to parse DuckDB's output.
 - An SQL error that names a gtfs table or function, such as a missing `gtfs_validation_notices`, no longer
   ends with the advice to install the gtfs extension; only an error installing or loading it does.
+
+### Security
+- With the default gtfs build, every DuckDB process the CLI starts (`import`, `validate`, `query` and the
+  dashboard's queries) runs with `-unsigned`, so it could load any unsigned extension file it is asked to.
+  Only the pinned file is loaded by the CLI, and the dashboard's SQL endpoint still needs the session's random
+  id. `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
 
 ## [1.5.5] - 2026-11-05
 
