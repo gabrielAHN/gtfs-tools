@@ -4,6 +4,14 @@ All notable changes to GTFS Tools (`@gabrielahn/gtfs-tools`) are documented in t
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version lists its changes under Added,
 Changed, Removed, Fixed and Security, and its GitHub release notes are that section.
 
+## [1.6.1] - 2026-12-22
+
+### Changed
+- The README, which is also the npm page, is shorter: what the CLI does, how to install it and a quick
+  start. The details it gave (remote feeds, validate's memory settings, zip handling) are in the bundled
+  command reference, `skills/gtfs-tools/references/commands.md`, and on the docs site. The CLI itself is
+  unchanged.
+
 ## [1.6.0] - 2026-12-22
 
 ### Added
@@ -286,6 +294,7 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - Imported datasets expire after 7 days; the dashboard server exits after 30 minutes without activity.
 - Importing a new feed stops a running dashboard session.
 
+[1.6.1]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.6.1
 [1.6.0]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.6.0
 [1.5.5]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.5
 [1.5.4]: https://github.com/gabrielAHN/gtfs-tools/releases/tag/v1.5.4
