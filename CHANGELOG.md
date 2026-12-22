@@ -45,9 +45,11 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   a route, a stop, a pathway), and how to find the row a row notice names.
 
 ### Changed
-- The bundled dashboard is built from a newer GTFS Viz. Validation in the browser (the Validation status
-  page, and the report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no
-  Validation status item, and `validate` validates a feed from the command line.
+- The bundled dashboard is built from the GTFS Viz release that adds validation (commit `6ded6b5`). Its
+  header's file button names the imported feed. Validation in the browser (the Validation page, and the
+  report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no Validation item,
+  its Validation page says to run `gtfs-tools validate`, and `validate` validates a feed from the command
+  line.
 - DuckDB sessions (`import`, the dashboard and `validate`) use DuckDB's own default memory limit (80% of the
   RAM it detects, container limits included) instead of half the RAM capped at 4 GB.
   `GTFS_VIZ_DUCKDB_MEMORY_LIMIT` still sets a limit, and the out-of-memory and SIGKILL messages name the
