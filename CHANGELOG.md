@@ -4,7 +4,7 @@ All notable changes to GTFS Tools (`@gabrielahn/gtfs-tools`) are documented in t
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version lists its changes under Added,
 Changed, Removed, Fixed and Security, and its GitHub release notes are that section.
 
-## [1.6.0] - 2026-12-02
+## [1.6.0] - 2026-12-22
 
 ### Added
 - `validate <feed.zip|directory|https://…|s3://…|r2://…>` validates a feed with the gtfs DuckDB extension's
@@ -45,17 +45,17 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   a route, a stop, a pathway), and how to find the row a row notice names.
 
 ### Changed
-- The CLI loads the gtfs extension 1.1.0 by default, which the DuckDB community repository does not serve yet:
-  on first use it downloads the build for the DuckDB platform from the gtfs-duckdb v1.1.0 GitHub release (six
-  DuckDB v2.0.0 platforms) to `~/.gtfs-viz-cli/extensions/`, checks the download and the extension inside it against
-  the SHA-256s the CLI pins, and loads the file by path with `duckdb -unsigned`. DuckDB loads only extensions it
+- The CLI loads the gtfs extension 1.1.0 by default, which the DuckDB community repository does not serve yet: on
+  first use it downloads the build for the DuckDB platform from the gtfs-duckdb v1.1.0 GitHub release (six DuckDB
+  v2.0.0 platforms) to `~/.gtfs-viz-cli/extensions/`, checks the download and the extension inside it against the
+  SHA-256s the CLI pins, and loads the file by path with `duckdb -unsigned`. DuckDB loads only extensions it
   signed (its core and community builds), so this build is unsigned; the pinned SHA-256 is what stands for its
-  signature, and the cached file is checked again, once per CLI process, before it is loaded. A download that does not match is neither saved nor loaded. The CLI
-  never installs it into DuckDB's extension directory, so a gtfs installed from the community repository stays
-  as it is. `GTFS_EXTENSION_REPOSITORY=community` installs the signed community build as before (gtfs 1.0.2,
-  without validation, until the community repository serves 1.1.0), and an `https://…` URL another
-  repository. A dataset imported with 1.5.x keeps the community repository it was imported with. A later
-  release switches the default back to the community repository once it serves gtfs 1.1.0.
+  signature, and the cached file is checked again, once per CLI process, before it is loaded. A download that does
+  not match is neither saved nor loaded. The CLI never installs it into DuckDB's extension directory, so a gtfs
+  installed from the community repository stays as it is. `GTFS_EXTENSION_REPOSITORY=community` installs the
+  signed community build as before (gtfs 1.0.2, without validation, until the community repository serves 1.1.0),
+  and an `https://…` URL another repository. A dataset imported with 1.5.x keeps the community repository it was
+  imported with. A later release switches the default back to the community repository once it serves gtfs 1.1.0.
 - The bundled dashboard is built from the GTFS Viz release that adds validation (commit `6ded6b5`). Its
   header's file button names the imported feed. Validation in the browser (the Validation page, and the
   report of an import that fails) belongs to the GTFS Viz web app: the dashboard has no Validation item,
@@ -79,13 +79,14 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 
 ### Security
 - With the default gtfs build, every DuckDB process the CLI starts that loads gtfs (`import`, `validate`, `query`
-  and the dashboard's queries) runs with `-unsigned`, which turns off DuckDB's signature check for every
-  extension that process loads, spatial included. So before the first such process the CLI installs and loads
-  spatial in a DuckDB process that checks signatures (a spatial that fails the check stops the command), and the
-  `-unsigned` processes run with `autoinstall_known_extensions` off, so they load only extensions already
-  installed and never download one. A process could still load an unsigned file it is asked to load by path; the
-  dashboard's SQL endpoint, which can already write files with `COPY`, still needs the session's random id.
-  `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
+  and the dashboard's queries) runs with `-unsigned`, which turns off DuckDB's signature check for every extension
+  that process loads, spatial included. So before the first such process the CLI loads spatial in a DuckDB process
+  that checks its signature, installing it once if it is missing (also for `validate`, which never uses it), and a
+  spatial that fails the check stops the command. The `-unsigned` processes run with
+  `autoinstall_known_extensions` off and with no repository for an `INSTALL` without `FROM`, so they load only
+  extensions already installed and never download one. A process could still load an unsigned file it is asked to
+  load by path; the dashboard's SQL endpoint, which can already write files with `COPY`, still needs the session's
+  random id. `GTFS_EXTENSION_REPOSITORY=community` runs DuckDB without `-unsigned`.
 
 ## [1.5.5] - 2026-11-05
 

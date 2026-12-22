@@ -148,14 +148,70 @@ test("the DuckDB arguments load the checked file by path with -unsigned, never i
     "-cmd",
     "SET autoinstall_known_extensions = false",
     "-cmd",
+    `SET custom_extension_repository = '${path.join("/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/osx_arm64", "no-extension-repository")}'`,
+    "-cmd",
     "LOAD '/home/me/.gtfs-viz-cli/extensions/gtfs-1.1.0/v2.0.0/osx_arm64/gtfs.duckdb_extension'",
   ])
-  // -unsigned turns off DuckDB's signature check for the whole process: autoinstall is off before anything loads.
-  assert.ok(args.indexOf("SET autoinstall_known_extensions = false") < args.findIndex((arg) => arg.startsWith("LOAD")))
+  // -unsigned turns off DuckDB's signature check for the whole process: before anything loads, autoinstall is off
+  // and an INSTALL without FROM points at a directory that does not exist.
+  const load = args.findIndex((arg) => arg.startsWith("LOAD"))
+  assert.ok(args.indexOf("SET autoinstall_known_extensions = false") < load)
+  assert.ok(args.findIndex((arg) => arg.startsWith("SET custom_extension_repository")) < load)
   assert.doesNotMatch(args.join("\n"), /INSTALL /)
   assert.deepEqual(pinned.pinnedGtfsStartupArgs("/Users/o'neil/gtfs.duckdb_extension").slice(-2), ["-cmd", "LOAD '/Users/o''neil/gtfs.duckdb_extension'"])
-  // spatial is installed and loaded, so its signature is checked, in a process without -unsigned.
-  assert.equal(pinned.PINNED_GTFS_DEPENDENCIES_SQL, "INSTALL spatial; LOAD spatial;")
   // The default home is the user's.
   assert.equal(pinned.pinnedGtfsPath(ENGINE), path.join(os.homedir(), ".gtfs-viz-cli", "extensions", "gtfs-1.1.0", "v2.0.0", "osx_arm64", "gtfs.duckdb_extension"))
+})
+
+// DuckDB 2.0.0's messages (measured with the stock CLI) for a spatial that is not installed and one whose signature
+// does not match.
+const NOT_INSTALLED = `IO Error: Extension "/home/me/.duckdb/extensions/v2.0.0/osx_arm64/spatial.duckdb_extension" not found.
+Extension "spatial" is an existing extension.
+
+Install it first using "INSTALL spatial".`
+const BAD_SIGNATURE = `IO Error: Extension "/home/me/.duckdb/extensions/v2.0.0/osx_arm64/spatial.duckdb_extension" could not be loaded because its signature is either missing or invalid and unsigned extensions are disabled by configuration.
+Start the shell with the -unsigned parameter to allow this (e.g. duckdb -unsigned).
+hint: -agent renders errors as JSON and results compactly for AI coding agents (duckdb -help lists all options)`
+
+// A stand-in for "run this SQL in a DuckDB process without -unsigned": fails each SQL with the listed messages, in turn.
+const signedRunner = (failures = {}) => {
+  const calls = []
+  return {
+    calls,
+    run: async (sql) => {
+      calls.push(sql)
+      const message = failures[sql]?.shift()
+      if (message) throw new Error(message)
+    },
+  }
+}
+
+test("spatial is loaded with its signature checked, and installed only when it is missing", async () => {
+  const pinned = await loadPinned()
+  const installed = signedRunner()
+  await pinned.checkPinnedGtfsDependencies(installed.run)
+  assert.deepEqual(installed.calls, ["LOAD spatial;"], "an installed spatial, from any repository, is only loaded")
+
+  const missing = signedRunner({ "LOAD spatial;": [NOT_INSTALLED] })
+  await pinned.checkPinnedGtfsDependencies(missing.run)
+  assert.deepEqual(missing.calls, ["LOAD spatial;", "INSTALL spatial; LOAD spatial;"])
+})
+
+test("a spatial that fails DuckDB's signature check stops the command and is not reinstalled", async () => {
+  const pinned = await loadPinned()
+  const tampered = signedRunner({ "LOAD spatial;": [BAD_SIGNATURE] })
+  await assert.rejects(pinned.checkPinnedGtfsDependencies(tampered.run), (error) => {
+    assert.match(error.message, /signature is either missing or invalid/)
+    assert.match(error.message, /Nothing was loaded unchecked/)
+    assert.match(error.message, /FORCE INSTALL spatial" \(never load it with -unsigned\)/)
+    // DuckDB's own advice to start the shell with -unsigned is dropped.
+    assert.doesNotMatch(error.message, /-unsigned parameter|duckdb -unsigned\)/)
+    return true
+  })
+  assert.deepEqual(tampered.calls, ["LOAD spatial;"])
+
+  // The download of a missing spatial fails (offline, or a file a signed INSTALL refuses).
+  const offline = signedRunner({ "LOAD spatial;": [NOT_INSTALLED], "INSTALL spatial; LOAD spatial;": ["IO Error: Failed to download extension \"spatial\""] })
+  await assert.rejects(pinned.checkPinnedGtfsDependencies(offline.run), /Failed to download extension "spatial"[\s\S]*check the network/)
+  assert.deepEqual(offline.calls, ["LOAD spatial;", "INSTALL spatial; LOAD spatial;"])
 })

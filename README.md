@@ -25,10 +25,12 @@ You need Node.js 18+ and the [DuckDB CLI](https://duckdb.org/docs/installation) 
 [gtfs-duckdb v1.1.0 release](https://github.com/gabrielAHN/gtfs-duckdb/releases/tag/v1.1.0) to
 `~/.gtfs-viz-cli/extensions/`, checks it against the SHA-256 the CLI pins, and loads it with
 `duckdb -unsigned`, because DuckDB loads only extensions it signed (its core and community builds). As
-`-unsigned` also skips the signature check of every other extension, the CLI installs and loads spatial in a
-DuckDB process that checks it first, and the `-unsigned` processes never download an extension. It does this
-until the community repository serves gtfs 1.1.0. Set `GTFS_EXTENSION_REPOSITORY=community` to install the signed community
-build instead (`INSTALL gtfs FROM community`), or to an `https://…` repository to use another one.
+`-unsigned` also skips the signature check of every other extension, every command (`validate` included)
+first loads spatial in a DuckDB process that checks it, installing it once if it is missing, and the
+`-unsigned` processes never download an extension (no autoinstall, and `INSTALL` without `FROM` has no
+repository). It does this until the community repository serves gtfs 1.1.0. Set
+`GTFS_EXTENSION_REPOSITORY=community` to install the signed community build instead
+(`INSTALL gtfs FROM community`), or to an `https://…` repository to use another one.
 
 ## Quick start
 

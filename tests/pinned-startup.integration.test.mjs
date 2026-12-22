@@ -89,6 +89,28 @@ process.exit(result.status ?? 1)
   const runner = await import(pathToFileURL(outfile).href)
   const dbPath = path.join(directory, "data", "gtfs.duckdb")
   await mkdir(path.dirname(dbPath))
+  const readCalls = async () => (await readFile(calls, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line))
+
+  // A spatial whose signature does not match (its last byte flipped) stops the command before any -unsigned process.
+  const spatial = path.join(platformDirectory, "spatial.duckdb_extension")
+  const good = await readFile(spatial)
+  const tampered = Buffer.from(good)
+  tampered[tampered.length - 1] ^= 1
+  await writeFile(spatial, tampered)
+  await assert.rejects(runner.executeRows(dbPath, "SELECT 1 AS one"), (error) => {
+    assert.match(error.message, /signature is either missing or invalid/)
+    assert.match(error.message, /Nothing was loaded unchecked/)
+    assert.match(error.message, /FORCE INSTALL spatial/)
+    assert.doesNotMatch(error.message, /-unsigned parameter/)
+    return true
+  })
+  const failed = await readCalls()
+  assert.ok(!failed.some((args) => args.includes("-unsigned")), JSON.stringify(failed))
+  assert.ok(!failed.flat().some((arg) => /INSTALL/.test(arg)), "a spatial that fails the check is not reinstalled")
+  assert.deepEqual(await readFile(spatial), tampered, "the installed spatial is left as it is")
+
+  // With the checked spatial back, the same process checks it again, then loads gtfs.
+  await writeFile(spatial, good)
   // executeRows creates the database (queryRows opens it read-only).
   const [row] = await runner.executeRows(
     dbPath,
@@ -99,19 +121,35 @@ process.exit(result.status ?? 1)
   assert.equal(row.point, "POINT (1 2)")
   await runner.queryRows(dbPath, "SELECT 1 AS one")
 
-  const argv = (await readFile(calls, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line))
+  const argv = await readCalls()
   const unsigned = argv.filter((args) => args.includes("-unsigned"))
   const signed = argv.filter((args) => !args.includes("-unsigned"))
-  // The version probe, then spatial installed and loaded with signature checks, once per process.
-  assert.equal(signed.length, 2, JSON.stringify(signed))
+  // The version probe (once), the failed check, then the check that passed: spatial is installed, so it is only
+  // loaded, with its signature checked.
+  assert.equal(signed.length, 3, JSON.stringify(signed))
   assert.ok(signed[0].some((arg) => /SELECT version\(\)/.test(arg)))
-  assert.ok(signed[1].includes("INSTALL spatial; LOAD spatial;"))
-  assert.ok(argv.indexOf(signed[1]) < argv.indexOf(unsigned[0]), "spatial is checked before the first -unsigned process")
+  assert.ok(signed[1].includes("LOAD spatial;") && signed[2].includes("LOAD spatial;"), JSON.stringify(signed))
+  assert.ok(argv.indexOf(signed[2]) < argv.indexOf(unsigned[0]), "spatial is checked before the first -unsigned process")
   assert.equal(unsigned.length, 2)
   for (const args of unsigned) {
     assert.doesNotMatch(args.join("\n"), /INSTALL/)
-    assert.ok(args.indexOf("SET autoinstall_known_extensions = false") < args.indexOf(`LOAD '${pinnedFile}'`), "autoinstall is off before gtfs loads")
+    const load = args.indexOf(`LOAD '${pinnedFile}'`)
+    assert.ok(args.indexOf("SET autoinstall_known_extensions = false") < load, "autoinstall is off before gtfs loads")
+    assert.ok(args.findIndex((arg) => arg.startsWith("SET custom_extension_repository")) < load, "INSTALL has no repository")
   }
+  // An INSTALL in an -unsigned process (the dashboard's, when LOAD spatial finds none) fails without downloading.
+  const empty = path.join(directory, "empty-ext")
+  await mkdir(empty)
+  const from = unsigned[0].indexOf("-unsigned")
+  const startup = unsigned[0].slice(from, from + 7)
+  assert.equal(startup.at(-1), `LOAD '${pinnedFile}'`)
+  const install = await execFileAsync(duckdb, [...startup, "-cmd", `SET extension_directories=['${empty}']`, ":memory:", "-c", "INSTALL spatial"]).then(
+    () => "installed",
+    (error) => String(error.stderr),
+  )
+  assert.match(install, /Failed to install local extension "spatial"/)
+  // DuckDB creates its v2.0.0/<platform> directories, but no extension file is written.
+  assert.deepEqual((await readdir(empty, { recursive: true })).filter((name) => /duckdb_extension/.test(name)), [], "nothing was downloaded")
   // gtfs is never installed into DuckDB's extension directory, and the pinned file is unchanged.
   assert.deepEqual((await readdir(platformDirectory)).sort(), ["spatial.duckdb_extension", "spatial.duckdb_extension.info"])
   assert.equal(await sha256(pinnedFile), PINNED_GTFS_BUILDS[engine.platform].sha256)

@@ -8,9 +8,9 @@ import { gunzipSync } from "node:zlib";
 // gtfs-duckdb v1.1.0 tag (commit d179d66) attached to its GitHub release. DuckDB does not sign it, so the CLI
 // checks each download, and the cached file once per gtfs-tools process before its first DuckDB process, against
 // the SHA-256 pinned here, then loads it by path with `duckdb -unsigned`. -unsigned turns off DuckDB's signature
-// check for every extension of that process, so those processes never download one (autoinstall off), and the
-// runner first installs and loads their other extension, spatial, in a process that checks signatures
-// (PINNED_GTFS_DEPENDENCIES_SQL). GTFS_EXTENSION_REPOSITORY=community selects the signed community build instead.
+// check for every extension of that process, so those processes never download one, and the runner first loads
+// their other extension, spatial, in a process that checks signatures (checkPinnedGtfsDependencies).
+// GTFS_EXTENSION_REPOSITORY=community selects the signed community build instead.
 export const PINNED_GTFS_SOURCE = "release";
 export const PINNED_GTFS_VERSION = "1.1.0";
 export const PINNED_GTFS_DUCKDB = "v2.0.0";
@@ -144,19 +144,46 @@ export const ensurePinnedGtfs = async (engine: DuckDbEngine, options: PinnedGtfs
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
 
-// The DuckDB CLI arguments that load the pinned file: -unsigned (DuckDB does not sign it), autoinstall off so that
-// the process, which checks no extension's signature, never downloads one, then LOAD by path, which never installs
-// it, so a gtfs installed earlier from the community repository stays as it is. The startup has no INSTALL, and the
-// import's INSTALL spatial finds spatial installed by PINNED_GTFS_DEPENDENCIES_SQL, so it downloads nothing.
+// The DuckDB CLI arguments that load the pinned file. -unsigned (DuckDB does not sign it) turns off the signature
+// check of every extension in the process, so that process must never download one: autoinstall is off, and the
+// default repository of an INSTALL without FROM (such as the dashboard's INSTALL spatial when LOAD spatial finds
+// none) is a directory that does not exist, so it fails without a request. LOAD by path never installs the file,
+// so a gtfs installed earlier from the community repository stays as it is. The import only loads spatial.
 export const pinnedGtfsStartupArgs = (file: string) => [
   "-unsigned",
   "-cmd",
   "SET autoinstall_known_extensions = false",
   "-cmd",
+  `SET custom_extension_repository = ${sqlString(path.join(path.dirname(file), "no-extension-repository"))}`,
+  "-cmd",
   `LOAD ${sqlString(file)}`,
 ];
 
-// Run in a DuckDB process without -unsigned before the first process that loads the pinned file: INSTALL downloads
-// spatial if it is missing (an installed extension is never downloaded again) and LOAD checks its signature, so the
-// -unsigned processes, whose own INSTALL spatial is then a no-op, only load a spatial DuckDB has checked.
-export const PINNED_GTFS_DEPENDENCIES_SQL = "INSTALL spatial; LOAD spatial;";
+// DuckDB's error when an extension is not installed: `Extension ".../spatial.duckdb_extension" not found.`
+const NOT_INSTALLED = /spatial\.duckdb_extension"? not found|Install it first/i;
+
+// Run before the first process that loads the pinned file, with `run` executing SQL in a DuckDB process without
+// -unsigned: LOAD spatial checks the installed spatial's signature; only when none is installed does INSTALL download
+// it (a signed INSTALL refuses a file that fails the check and writes nothing), so a spatial installed from another
+// repository is used as it is. The -unsigned processes then only load a spatial DuckDB has checked.
+export const checkPinnedGtfsDependencies = async (run: (sql: string) => Promise<unknown>) => {
+  try {
+    try {
+      await run("LOAD spatial;");
+    } catch (error) {
+      if (!NOT_INSTALLED.test(error instanceof Error ? error.message : String(error))) throw error;
+      await run("INSTALL spatial; LOAD spatial;");
+    }
+  } catch (error) {
+    // DuckDB's own advice to start the shell with -unsigned is the opposite of what is safe here.
+    const reason = (error instanceof Error ? error.message : String(error))
+      .split("\n")
+      .filter((line) => !/-unsigned/.test(line))
+      .join("\n")
+      .trim();
+    throw new Error(
+      `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build with duckdb -unsigned, which turns off DuckDB's signature check, so it first loads spatial in a DuckDB process that checks it (installing it if it is missing), and that failed: ${reason}. Nothing was loaded unchecked. If the installed spatial fails DuckDB's signature check, reinstall it with duckdb -c "FORCE INSTALL spatial" (never load it with -unsigned); if the download failed, check the network and duckdb -c "INSTALL spatial" (DuckDB v2.0.0).`,
+      { cause: error },
+    );
+  }
+};

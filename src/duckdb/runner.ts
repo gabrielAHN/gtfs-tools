@@ -4,9 +4,9 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createExtensionClient } from "../gtfs/client.js";
 import { buildDuckDbSessionSql } from "./config.js";
 import {
-  PINNED_GTFS_DEPENDENCIES_SQL,
   PINNED_GTFS_SOURCE,
   PINNED_GTFS_VERSION,
+  checkPinnedGtfsDependencies,
   ensurePinnedGtfs,
   pinnedGtfsStartupArgs,
   type DuckDbEngine,
@@ -59,19 +59,13 @@ const duckDbEngine = () => {
 };
 
 // Before the first DuckDB process that loads the pinned build (which runs with -unsigned, so DuckDB checks no
-// extension's signature there): install spatial and load it in a process that checks signatures, once per
-// process. A spatial that fails DuckDB's check stops here, every time, instead of loading unchecked later.
+// extension's signature there): load spatial, installing it if missing, in processes that check signatures, once
+// per gtfs-tools process. A spatial that fails DuckDB's check stops here, every time, instead of loading unchecked.
 let dependencies: Promise<void> | undefined;
 const checkedDependencies = () => {
-  dependencies ??= runDuckDbCommand([":memory:", "-c", PINNED_GTFS_DEPENDENCIES_SQL]).then(
-    () => undefined,
-    (error: DuckDbProcessError) => {
-      throw new Error(
-        `gtfs-tools loads its pinned gtfs ${PINNED_GTFS_VERSION} build with duckdb -unsigned, which turns off DuckDB's signature check, so it first installs and loads spatial in a DuckDB process that checks it, and that failed: ${error.message.trim()}. Nothing was loaded unchecked. Check the network and duckdb -c "INSTALL spatial; LOAD spatial" (DuckDB v2.0.0), or set GTFS_EXTENSION_REPOSITORY=community.`,
-        { cause: error },
-      );
-    },
-  );
+  dependencies ??= checkPinnedGtfsDependencies(async (sql) => {
+    await runDuckDbCommand([":memory:", "-c", sql]);
+  });
   dependencies.catch(() => {
     dependencies = undefined;
   });
@@ -202,7 +196,9 @@ export const runDuckDbCommand = async (args: string[]) => {
 // function (such as a Catalog Error for gtfs_validation_notices), which needs no install guidance. DuckDB's
 // "Failed to load 'gtfs', The file was built specifically for DuckDB version ..." names no extension.
 const GTFS_EXTENSION_FAILURE =
-  /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|origin is different|Failed to (?:load|install|download)[^\n]*\bgtfs\b/i;
+  // "Installing extension 'gtfs' failed. The extension is already installed but the origin is different." names gtfs
+  // on its line; the same error for spatial (such as an INSTALL spatial under the pinned build) is not gtfs's.
+  /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|Failed to (?:load|install|download)[^\n]*\bgtfs\b/i;
 
 // `repository` is the gtfs repository the startup args install from; without it, the configured default.
 export const runDuckDb = async (args: string[], repository = configuredExtensionRepository()) => {
