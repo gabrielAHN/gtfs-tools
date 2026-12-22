@@ -131,8 +131,10 @@ export const runDuckDbCommand = async (args: string[]) => {
 };
 
 // An error installing or loading the gtfs extension, as opposed to an error in SQL that names a gtfs table or
-// function (such as a Catalog Error for gtfs_validation_notices), which needs no install guidance.
-const GTFS_EXTENSION_FAILURE = /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|origin is different/i;
+// function (such as a Catalog Error for gtfs_validation_notices), which needs no install guidance. DuckDB's
+// "Failed to load 'gtfs', The file was built specifically for DuckDB version ..." names no extension.
+const GTFS_EXTENSION_FAILURE =
+  /extension[^\n]*\bgtfs\b|\bgtfs\b[^\n]*extension|origin is different|Failed to (?:load|install|download)[^\n]*\bgtfs\b/i;
 
 // `repository` is the gtfs repository the startup args install from; without it, the configured default.
 export const runDuckDb = async (args: string[], repository = process.env.GTFS_EXTENSION_REPOSITORY || "community") => {
@@ -147,8 +149,9 @@ export const runDuckDb = async (args: string[], repository = process.env.GTFS_EX
   }
 };
 
-// DuckDB's -json mode prints one JSON array per statement that returns rows (`[]` for none). SQL with several
-// statements, such as `PRAGMA gtfs_validate(...); SELECT * FROM gtfs_validation_notices`, gives the last one's rows.
+// DuckDB's -json mode prints one JSON array per statement that returns rows (`[]` for none) and nothing for SET or
+// CREATE. SQL with several statements, such as `PRAGMA gtfs_validate(...); SELECT * FROM gtfs_validation_notices`,
+// gives the rows of the last statement that returns rows.
 export const lastJsonResult = (stdout: string): Record<string, unknown>[] => {
   const text = stdout.trim();
   if (!text) return [];

@@ -67,6 +67,19 @@ test("an SQL error naming a gtfs table gets no install guidance", async (t) => {
   })
 })
 
+// DuckDB 1.4.3's own error for a gtfs build made for DuckDB 2.0.0: it names no "extension".
+test("a gtfs build for another DuckDB version gets the install guidance", async (t) => {
+  const { runner, dbPath } = await loadRunner(t, {
+    stderr:
+      "Invalid Input Error: Failed to load 'gtfs', The file was built specifically for DuckDB version 'v2.0.0' and can only be loaded with that version of DuckDB. (this version of DuckDB is 'v1.4.3')\n",
+    code: 1,
+  })
+  await assert.rejects(
+    runner.queryRows(dbPath, "SELECT 1"),
+    /gtfs execution failed: Invalid Input Error: Failed to load 'gtfs'[\s\S]*community builds need a DuckDB v2\.0\.0 CLI/,
+  )
+})
+
 test("an error installing the gtfs extension gets the install guidance", async (t) => {
   const { runner, dbPath } = await loadRunner(t, { stderr: 'IO Error: Failed to download extension "gtfs" at URL\n', code: 1 })
   await assert.rejects(

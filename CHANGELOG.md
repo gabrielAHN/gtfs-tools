@@ -60,7 +60,7 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   other. A GTFS file whose path in the zip has `*`, `?`, `[` or `\`, or starts with `-`, such as
   `[a]/stops.txt`, is read as that entry alone too: `unzip` read the path as a pattern or as an option.
 - `query --sql` with several statements that return rows, such as `PRAGMA gtfs_validate(...)` then a `SELECT`,
-  prints the last statement's rows instead of failing to parse DuckDB's output.
+  prints the rows of the last statement that returns rows instead of failing to parse DuckDB's output.
 - An SQL error that names a gtfs table or function, such as a missing `gtfs_validation_notices`, no longer
   ends with the advice to install the gtfs extension; only an error installing or loading it does.
 
