@@ -1395,6 +1395,24 @@ const readZip = async (env, zipPath) => {
 }
 const workDirectories = async (env) => (await readdir(env.root)).filter((name) => name.startsWith(".gtfs-tools-fix-"))
 
+test("a value too large for a number is text in the JSON report, and stays as the validator writes it in the CSV", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  // DuckDB prints the notice, a JSON column, as text: it holds Infinity as the extension writes it.
+  const row = notice("number_out_of_range", "ERROR", "stops.txt", 2, { fieldName: 'Infinity "NaN" \\', fieldValue: 0, others: [0, 1] })
+  row.notice = row.notice.replace(":0,", ":Infinity,").replace("[0,1]", "[-Infinity,NaN]")
+  assert.ok(row.notice.includes('"fieldValue":Infinity,"others":[-Infinity,NaN]'), row.notice)
+  await env.respond({ summary: [{ severity: "ERROR", code: "number_out_of_range", total_notices: 1 }], notices: [row] })
+  const json = await env.cli("validate", "feed", "--format", "json")
+  assert.equal(json.code, 1, json.stderr)
+  const [sample] = JSON.parse(json.stdout).notices[0].sampleNotices
+  assert.equal(sample.fieldName, 'Infinity "NaN" \\')
+  assert.equal(sample.fieldValue, "Infinity")
+  assert.deepEqual(sample.others, ["-Infinity", "NaN"])
+  const csv = await env.cli("validate", "feed", "--format", "csv")
+  assert.ok(csv.stdout.includes('""fieldValue"":Infinity'), csv.stdout)
+})
+
 test("--fixes lists what can be fixed by rule, with the first edit of each, and changes nothing", async (t) => {
   const env = await setup(t)
   await writeFeed(path.join(env.root, "feed"))

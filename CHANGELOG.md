@@ -15,6 +15,10 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   overwritten, and every byte that is not edited stays the same.
 - Both need the gtfs extension 1.2.0 or later. With an older one they exit 2 and say so.
 
+### Fixed
+- `validate --format json` failed with "a notice that is not JSON" on a feed with a number too large to read, such as a
+  longitude of `1e999`. The report now has the value as the text `Infinity`.
+
 ## [1.6.1] - 2026-12-22
 
 ### Changed

@@ -210,9 +210,13 @@ const orderedNotices = (result: ValidationResult) => {
   );
 };
 
+// As the validator does, the extension writes a number too large to read (1e999) as Infinity, which is not JSON: it
+// becomes text. The first alternative steps over strings, where the word is only text.
+const NOT_FINITE = /"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g;
+
 export const parseNotice = (notice: Pick<NoticeRow, "code" | "notice">) => {
   try {
-    return JSON.parse(notice.notice) as unknown;
+    return JSON.parse(notice.notice.replace(NOT_FINITE, (text) => (text.startsWith('"') ? text : `"${text}"`))) as unknown;
   } catch {
     throw unexpected(`a ${notice.code} notice that is not JSON`);
   }
