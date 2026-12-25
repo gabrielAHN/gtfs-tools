@@ -182,6 +182,44 @@ test("gtfs-tools validate reports missing_recommended_file for a feed without sh
     for (const notice of sampleNotices) for (const field of Object.keys(notice)) assert.ok(field in byCode.get(code).fields, `${code}.${field}`)
   }
 
+  // --fixes and --fix: gtfs 1.2.0 or later works out the edits, and the copy they are made in validates without the
+  // notices they are for. An older extension is named as such.
+  const fixable = { ...fixtureFiles, "calendar.txt": fixtureFiles["calendar.txt"].map((line) => line.replace("20260101", "2026-01-01")), "stops.txt": [...fixtureFiles["stops.txt"], fixtureFiles["stops.txt"].at(-1)] }
+  const broken = path.join(root, "broken")
+  await mkdir(broken)
+  for (const [name, lines] of Object.entries(fixable)) await writeFile(path.join(broken, name), lines.join("\n") + "\n")
+  const brokenZip = path.join(root, "broken.zip")
+  assert.equal((await run("zip", ["-j", "-q", brokenZip, ...Object.keys(fixable).map((name) => path.join(broken, name))])).code, 0)
+  const cli2 = (...args) => run(process.execPath, [cli, "validate", ...args, "--date", "2026-03-02"], { env, cwd: root })
+  const list = await cli2(broken, "--fixes", "--format", "json")
+  const functions = await run(wrapper, ["-json", ":memory:", "-c", `LOAD spatial; LOAD ${sqlString(extensionFile)}; SELECT count(*) AS n FROM duckdb_functions() WHERE function_name = 'gtfs_validation_fixes';`], { env: baseEnv })
+  assert.equal(functions.code, 0, functions.stderr)
+  if (JSON.parse(functions.stdout)[0].n === 0) {
+    assert.equal(list.code, 2)
+    assert.match(list.stderr, /need the gtfs extension 1\.2\.0 or later/)
+  } else {
+    assert.equal(list.code, 1, list.stderr)
+    const edits = JSON.parse(list.stdout).map(({ code, filename, csvRowNumber, action, field, newValue }) => [code, filename, csvRowNumber, action, field, newValue])
+    assert.deepEqual(edits, [
+      ["invalid_date", "calendar.txt", 2, "update", "start_date", "20260101"],
+      ["missing_recommended_field", "trips.txt", 2, "update", "trip_headsign", "Elm Street"],
+      ["duplicate_key", "stops.txt", 5, "delete", null, null],
+    ])
+    for (const [source, output] of [[brokenZip, path.join(root, "fixed.zip")], [broken, path.join(root, "fixed")]]) {
+      const fixed = await cli2(source, "--fix", "all", "--output", output, "--format", "json")
+      assert.equal(fixed.code, 0, fixed.stderr + fixed.stdout)
+      const report = JSON.parse(fixed.stdout)
+      assert.deepEqual(report.fixes.files, [{ filename: "calendar.txt", edits: 1 }, { filename: "stops.txt", edits: 1 }, { filename: "trips.txt", edits: 1 }])
+      const before = new Set(report.fixes.before.notices.map(({ code }) => code))
+      for (const [code] of edits) {
+        assert.ok(before.has(code), code)
+        assert.ok(!report.notices.some((notice) => notice.code === code), `${code} is fixed`)
+      }
+    }
+    assert.equal(await readFile(path.join(root, "fixed", "stops.txt"), "utf8"), fixtureFiles["stops.txt"].join("\n") + "\n")
+    assert.equal(await readFile(path.join(root, "fixed", "calendar.txt"), "utf8"), fixtureFiles["calendar.txt"].join("\n") + "\n")
+  }
+
   // Nothing is left behind: no temporary or work directory, no dataset, and no DuckDB spill (.tmp) in the
   // current directory.
   assert.deepEqual(await readdir(tmp), [])

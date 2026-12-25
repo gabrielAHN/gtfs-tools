@@ -170,15 +170,32 @@ const commandHelp: Record<string, string> = {
     --rules                 Instead of validating, list the notice codes validate
                             can report: severity, code and summary; with
                             --format json or csv also each notice's fields.
-                            Takes no feed and no --date.
+                            Takes no feed and no other flag.
+    --fixes                 Also work out the fixes the feed's own data gives, and
+                            list them by rule with the first edit of each. With
+                            --format json or csv, one entry per edit: file, row,
+                            column, the value now and the new one.
+                            Changes nothing.
+    --fix all               Make every fix in a copy of the feed, validate the copy
+                            and report on it. The feed itself is not changed.
+    --fix <code,…>          Only the fixes of these notice codes, such as
+                            --fix invalid_date,duplicate_key
+    --output <path>         With --fix: the copy, a new .zip for a zip or a new
+                            directory for a directory. Never overwrites.
+
+  A notice has a fix only when the data leaves one answer: a date written
+  2026-01-05, an id in another case, a row that repeats an earlier one. The rest
+  need you. Read the edits before you use the copy, names above all.
 
   Exit codes:
     0  No ERROR notice (warnings and infos only, or no notices)
     1  At least one ERROR notice
     2  Validation could not run (usage error, unreadable source, download or
        DuckDB failure)
+  With --fix they are about the fixed copy.
 
-  Validation needs the gtfs extension 1.1.0 or later, the build ${CLI} pins.
+  Validation needs the gtfs extension 1.1.0 or later, the build ${CLI} pins;
+  --fixes and --fix need 1.2.0 or later.
   The community repository serves gtfs 1.0.2 until it serves 1.1.0; then, with
   GTFS_EXTENSION_REPOSITORY=community, update it with
   duckdb -c "UPDATE EXTENSIONS (gtfs)"; ${CLI} never updates or reinstalls it itself.
@@ -188,6 +205,9 @@ const commandHelp: Record<string, string> = {
     ${CLI} validate ./feed/ --date 2026-06-01
     ${CLI} validate https://example.com/gtfs/feed.zip --format json > report.json
     ${CLI} validate s3://my-bucket/gtfs/feed.zip --format csv > notices.csv
+    ${CLI} validate ./feed.zip --fixes
+    ${CLI} validate ./feed.zip --fixes --format csv > edits.csv
+    ${CLI} validate ./feed.zip --fix all --output ./fixed.zip
     ${CLI} validate --rules
     ${CLI} validate --rules --format json > rules.json`,
 
@@ -832,6 +852,9 @@ Import & Status:
 Validate:
   validate <feed.zip|directory|https://…|s3://…|r2://…>
                                      Validate a feed (exit 1 on errors); --date, --format json|csv
+  validate <feed> --fixes            List the fixes the feed's own data gives
+  validate <feed> --fix <all|code,…> --output <path>
+                                     Write a fixed copy of the feed and validate it
   validate --rules                   List the notice codes validate can report
 
 Data:
@@ -900,6 +923,8 @@ Validate:
   ${CLI} validate ./feed.zip
   ${CLI} validate ./feed.zip --date 2026-06-01 --format json
   ${CLI} validate https://example.com/gtfs/feed.zip --format csv
+  ${CLI} validate ./feed.zip --fixes
+  ${CLI} validate ./feed.zip --fix all --output ./fixed.zip
   ${CLI} validate --rules
 
 Lookup & dashboard:

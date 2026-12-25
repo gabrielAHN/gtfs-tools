@@ -28,6 +28,17 @@ test("the README names validate and its rules; SKILL.md names the covered files 
   for (const file of ["agency", "feed_info", "frequencies", "transfers", "fares", "flex"]) assert.match(text, new RegExp(`\\b${file}\\b`), file)
 })
 
+test("SKILL.md and commands.md document --fixes and --fix, the copy they write and the extension they need", async () => {
+  for (const doc of ["../skills/gtfs-tools/SKILL.md", "../skills/gtfs-tools/references/commands.md"]) {
+    const text = await read(doc)
+    for (const usage of ["--fixes", "--fix all --output", "--fix invalid_date,duplicate_key --output"]) assert.ok(text.includes(usage), `${doc}: ${usage}`)
+    assert.match(text, /changes nothing/, doc)
+    assert.match(text, /new copy/, doc)
+    assert.match(text, /1\.2\.0 or later/, doc)
+  }
+  assert.match(await read("../README.md"), /gtfs-tools validate \.\/feed\.zip --fixes/)
+})
+
 test("the docs say validation runs its statements one at a time, where DuckDB spills, and the memory settings", async () => {
   const section = await read("../skills/gtfs-tools/references/commands.md")
   assert.match(section, /gtfs_validate_sql/)

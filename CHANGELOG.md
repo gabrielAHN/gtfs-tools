@@ -4,6 +4,17 @@ All notable changes to GTFS Tools (`@gabrielahn/gtfs-tools`) are documented in t
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Each version lists its changes under Added,
 Changed, Removed, Fixed and Security, and its GitHub release notes are that section.
 
+## [Unreleased]
+
+### Added
+- `validate <feed> --fixes` lists the edits that clear errors and warnings the feed's own data can answer, from the
+  gtfs extension's `gtfs_validation_fixes()`: by rule with the first edit of each, or every edit with
+  `--format json` and `--format csv` (file, row, column, the value now and the new one). It changes nothing.
+- `validate <feed> --fix <all|code,…> --output <file.zip|directory>` makes them in a new copy of the feed, validates
+  the copy and prints each code's notices before and after. The feed itself is never changed, `--output` is never
+  overwritten, and every byte that is not edited stays the same.
+- Both need the gtfs extension 1.2.0 or later. With an older one they exit 2 and say so.
+
 ## [1.6.1] - 2026-12-22
 
 ### Changed
