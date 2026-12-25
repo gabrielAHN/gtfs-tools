@@ -89,6 +89,7 @@ process.stderr.write(failing ? "boom\\n" : read(prefix + "_STDERR"), () => { if 
 `
 
 // Loaded into the CLI before its own modules (NODE_OPTIONS=--require). FAKE_NO_LINKS: hard links fail, as on a FAT disk.
+// FAKE_DISK_FULL (such a path too): the disk is full once a part of the file at that path is written.
 // FAKE_INTERRUPT (a path without links, as the CLI sees its directory): Ctrl-C as soon as the CLI has made the file or
 // directory at that path.
 const HOOK = `
@@ -107,6 +108,17 @@ for (const name of ["openSync", "mkdirSync"]) {
 for (const name of ["mkdir", "open"]) {
   const make = fs.promises[name]
   fs.promises[name] = async (target, ...rest) => { const made = await make(target, ...rest); await interruptAfter(target); return made }
+}
+const { createWriteStream } = fs
+fs.createWriteStream = (target, ...rest) => {
+  const stream = createWriteStream(target, ...rest)
+  if (String(target) === process.env.FAKE_DISK_FULL) {
+    stream._write = (chunk, _encoding, done) => {
+      fs.writeSync(stream.fd, chunk.subarray(0, chunk.length >> 1))
+      done(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }))
+    }
+  }
+  return stream
 }
 // copyFile makes its target at once and fills it bit by bit: the Ctrl-C comes with half of it written.
 const { copyFile } = fs.promises
@@ -1762,7 +1774,7 @@ test("--fix keeps the copy when only its validation fails, and says where it is"
   assert.equal((await readFeed(path.join(env.root, "out/kept")))["calendar.txt"], FIXED_FEED["calendar.txt"])
 })
 
-test("--fix writes a zip where hard links do not work, and Ctrl-C while it is written leaves none", async (t) => {
+test("--fix writes a zip where hard links do not work, and leaves none when the disk is full or on Ctrl-C while it is written", async (t) => {
   const env = await setup(t)
   const hook = path.join(env.root, "hook.cjs")
   await writeFile(hook, HOOK)
@@ -1781,6 +1793,11 @@ test("--fix writes a zip where hard links do not work, and Ctrl-C while it is wr
   assert.equal(raced.code, 2)
   assert.match(raced.stderr, /raced\.zip already exists, and --fix never overwrites a feed/)
   assert.equal(await readFile(path.join(env.root, "raced.zip"), "utf8"), "PRECIOUS")
+
+  const full = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "full.zip", { ...hooked, FAKE_DISK_FULL: path.join(await realpath(env.root), "full.zip") })
+  assert.equal(full.code, 2)
+  assert.match(full.stderr, /ENOSPC: no space left on device/)
+  assert.ok(!(await readdir(env.root)).includes("full.zip"), "no part of the zip is left")
 
   const stopped = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "stopped.zip", { ...hooked, FAKE_INTERRUPT: path.join(await realpath(env.root), "stopped.zip") })
   assert.equal(stopped.signal, "SIGINT", stopped.stderr)
