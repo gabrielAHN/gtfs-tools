@@ -5,7 +5,7 @@
 // validates. The real extension is exercised by validate.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
@@ -90,13 +90,13 @@ process.stderr.write(failing ? "boom\\n" : read(prefix + "_STDERR"), () => { if 
 
 // Loaded into the CLI before its own modules (NODE_OPTIONS=--require). FAKE_NO_LINKS: hard links fail, as on a FAT disk.
 // FAKE_DISK_FULL (such a path too): the disk is full once a part of the file at that path is written.
-// FAKE_INTERRUPT (a path without links, as the CLI sees its directory): Ctrl-C as soon as the CLI has made the file or
-// directory at that path.
+// FAKE_INTERRUPT (a path without links, as the CLI sees its directory): Ctrl-C, or the signal FAKE_SIGNAL, as soon as
+// the CLI has made the file or directory at that path.
 const HOOK = `
 const fs = require("node:fs")
 const interruptAfter = (target) => {
   if (String(target) !== process.env.FAKE_INTERRUPT) return
-  process.kill(process.pid, "SIGINT")
+  process.kill(process.pid, process.env.FAKE_SIGNAL ?? "SIGINT")
   // An async caller goes on once the signal has been handled; a sync one cannot wait.
   return new Promise((resolve) => setTimeout(resolve, 200))
 }
@@ -842,7 +842,7 @@ test("notices that tie on code, file and row are ordered by their JSON text", as
   assert.deepEqual(report.notices[0].sampleNotices.map((n) => n.csvRowNumber1), [1320, 1321, 507])
 })
 
-for (const signal of ["SIGINT", "SIGTERM"]) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   test(`${signal} during validation kills DuckDB, removes the temporary directory and ends the CLI by the signal`, async (t) => {
     const env = await setup(t)
     const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
@@ -1705,6 +1705,7 @@ test("--fixes, --fix and --output that do not go together exit 2 without running
     [["feed", "--fix", "all", "--output"], /add --output/],
     [["feed", "--fix", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
     [["feed", "--fix", ",", "--output", "fixed"], /Use --fix all/],
+    [["feed", "--fix=all", "--fix=", "--output", "fixed"], /Use --fix all/],
     [["feed", "--output", "fixed"], /--output is where --fix writes the fixed feed/],
     [["feed", "--fixes", "--fix", "all", "--output", "fixed"], /not both/],
     [["feed", "--fixes", "other"], /Usage: gtfs-tools validate .*\[--fixes \| --fix <all\|code,…> --output <file\.zip\|directory>\]/],
@@ -1774,7 +1775,7 @@ test("--fix keeps the copy when only its validation fails, and says where it is"
   assert.equal((await readFeed(path.join(env.root, "out/kept")))["calendar.txt"], FIXED_FEED["calendar.txt"])
 })
 
-test("--fix writes a zip where hard links do not work, and leaves none when the disk is full or on Ctrl-C while it is written", async (t) => {
+test("--fix writes a zip where hard links do not work, and leaves none when the disk is full or it is stopped while it is written", async (t) => {
   const env = await setup(t)
   const hook = path.join(env.root, "hook.cjs")
   await writeFile(hook, HOOK)
@@ -1799,9 +1800,14 @@ test("--fix writes a zip where hard links do not work, and leaves none when the 
   assert.match(full.stderr, /ENOSPC: no space left on device/)
   assert.ok(!(await readdir(env.root)).includes("full.zip"), "no part of the zip is left")
 
-  const stopped = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "stopped.zip", { ...hooked, FAKE_INTERRUPT: path.join(await realpath(env.root), "stopped.zip") })
-  assert.equal(stopped.signal, "SIGINT", stopped.stderr)
-  assert.ok(!(await readdir(env.root)).includes("stopped.zip"), "no part of the zip is left")
+  // Ctrl-C, kill and a closed terminal.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const output = `stopped-${signal}.zip`
+    const stopped = await env.cli("validate", "feed.zip", "--fix", "all", "--output", output, { ...hooked, FAKE_INTERRUPT: path.join(await realpath(env.root), output), FAKE_SIGNAL: signal })
+    assert.equal(stopped.signal, signal, stopped.stderr)
+    assert.ok(!(await readdir(env.root)).includes(output), `${signal}: no part of the zip is left`)
+    assert.deepEqual(await workDirectories(env), [], signal)
+  }
 
   // Once it is whole it stays, also when its validation is stopped.
   const before = (await env.runs()).length
@@ -1811,6 +1817,19 @@ test("--fix writes a zip where hard links do not work, and leaves none when the 
   assert.deepEqual(await late.exited, { code: null, signal: "SIGINT" })
   assert.deepEqual(await readZip(env, path.join(env.root, "late.zip")), FIXED_FEED)
   assert.deepEqual(await workDirectories(env), [])
+})
+
+test("--fix makes a copy of a read-only zip, which stays as it is", async (t) => {
+  const env = await setup(t)
+  const feed = await makeZip(env.root, "feed.zip", FIX_FEED)
+  await chmod(feed, 0o444)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const result = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed.zip")
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(await readZip(env, path.join(env.root, "fixed.zip")), FIXED_FEED)
+  assert.equal((await stat(path.join(env.root, "fixed.zip"))).mode & 0o200, 0o200, "the copy can be changed")
+  assert.equal((await stat(feed)).mode & 0o777, 0o444)
+  assert.deepEqual(await readZip(env, feed), FIX_FEED)
 })
 
 test("--fix leaves a whole directory or none when Ctrl-C comes as it is put in place", async (t) => {

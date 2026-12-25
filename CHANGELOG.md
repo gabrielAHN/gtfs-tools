@@ -13,15 +13,17 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
 - `validate <feed> --fix <all|code,…> --output <file.zip|directory>` makes them in a new copy of the feed, validates
   the copy and prints each code's notices before and after. The feed itself is never changed and `--output` is never
   overwritten, not even by a file or directory that appears there while the feed validates. If writing the copy fails
-  or is interrupted, no part of it is left; if only its validation fails, the copy stays and the message says where.
-  Every byte that is not edited stays the same, except a column an edit adds (its name in the header and an empty field
-  in every row), the subfolders of a directory (not copied) and the zip entries it edits (compressed again, with a new
-  time).
+  or is stopped (Ctrl-C, SIGTERM or a closed terminal), no part of it is left; if only its validation fails, the copy
+  stays and the message says where. Every byte that is not edited stays the same, except a column an edit adds (its name
+  in the header and an empty field in every row), the subfolders of a directory (not copied) and the zip entries it
+  edits (compressed again, with a new time).
 - Both need the gtfs extension 1.2.0 or later. With an older one they exit 2 and say so.
 
 ### Fixed
 - `validate --format json` failed with "a notice that is not JSON" on a feed with a number too large to read, such as a
   longitude of `1e999`. The report now has the value as the text `Infinity`.
+- Closing the terminal during `validate` or the import of a remote feed left its temporary files behind. They are now
+  removed, as on Ctrl-C.
 
 ## [1.6.1] - 2026-12-22
 

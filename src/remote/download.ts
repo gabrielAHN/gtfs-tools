@@ -155,12 +155,13 @@ const validateZip = async (source: RemoteFeedSource, file: string) => {
 // forget: what is complete and stays.
 export type SignalCleanup = { add: (file: string) => void; addFile: (file: string) => void; forget: (file: string) => void; dispose: () => void };
 
-// Until disposed, Ctrl-C or SIGTERM kills any running DuckDB child (an s3/r2 download, the import
-// or a validation), removes the added files and directories synchronously, uninstalls the handlers
-// and re-raises the signal, so the CLI dies by it and the parent shell sees a signal death.
+// Until disposed, Ctrl-C, SIGTERM or a closed terminal (SIGHUP) kills any running DuckDB child (an
+// s3/r2 download, the import or a validation), removes the added files and directories synchronously,
+// uninstalls the handlers and re-raises the signal, so the CLI dies by it and the parent shell sees a
+// signal death.
 export const cleanupOnSignal = (): SignalCleanup => {
   const files = new Map<string, { recursive: boolean }>();
-  const signals = [["SIGINT", 130], ["SIGTERM", 143]] as const;
+  const signals = [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const;
   const handlers = signals.map(([signal, status]) => {
     const handler = () => {
       try {
@@ -190,7 +191,7 @@ export const cleanupOnSignal = (): SignalCleanup => {
 };
 
 // Downloads a remote feed to <directory>/<random>.zip and validates it. The file is removed on
-// failure or on SIGINT/SIGTERM while downloading; on success the caller owns it and must delete it
+// failure or on such a signal while downloading; on success the caller owns it and must delete it
 // after importing. A caller that passes its own cleanup keeps the file covered by it until the
 // caller deletes the file; otherwise the handlers are removed when the download ends.
 export const downloadFeed = async (source: RemoteFeedSource, directory: string, cleanup?: SignalCleanup) => {

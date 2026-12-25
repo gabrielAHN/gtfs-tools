@@ -123,7 +123,7 @@ const parseFix = ({ flags: { fix, fixes, output }, occurrences }: Args): Fix | u
   // --fix given twice joins its codes. One without a value is a mistake also next to one that has codes.
   const values = occurrences.fix ?? [];
   const codes = values.flatMap((value) => (typeof value === "string" ? value.split(",") : [])).map((code) => code.trim()).filter(Boolean);
-  if (codes.length === 0 || values.includes(true)) throw new UsageError("Use --fix all, or --fix with the codes to fix, such as --fix invalid_date,duplicate_key.");
+  if (codes.length === 0 || values.some((value) => value === true || value === "")) throw new UsageError("Use --fix all, or --fix with the codes to fix, such as --fix invalid_date,duplicate_key.");
   if ((occurrences.output ?? []).length > 1) throw new UsageError("Give --output once: --fix writes one fixed copy.");
   if (typeof output !== "string" || output === "") throw new UsageError("--fix writes a fixed copy and leaves the feed as it is: add --output <file.zip>, or --output <directory> for a directory.");
   const named = codes.filter((code) => code !== "all");
@@ -418,7 +418,7 @@ const extractFeed = async (zipPath: string, directory: string, told: Set<string>
 };
 
 // Runs `validate` on a new private (0700) temporary directory, which is always removed afterwards: on
-// success, on failure and, through `cleanup`, on Ctrl-C or SIGTERM (which also kill DuckDB). A directory
+// success, on failure and, through `cleanup`, on Ctrl-C and the like (which also kill DuckDB). A directory
 // whose files DuckDB reads by path (`readByDuckDb`) must not have *, ? or [ in its path.
 const inTemporaryDirectory = async <T>(
   cleanup: SignalCleanup,
@@ -474,7 +474,7 @@ const validateLocal = async (input: string, run: Run, cleanup: SignalCleanup) =>
 };
 
 // Gives `use` the feed as a local zip or directory. A remote one downloads exactly as import does
-// (downloads/<random>.zip, checked to be a zip) and is removed afterwards, also on failure or Ctrl-C/SIGTERM.
+// (downloads/<random>.zip, checked to be a zip) and is removed afterwards, also on failure or Ctrl-C.
 const withLocalFeed = async <T>(source: FeedSource, cleanup: SignalCleanup, use: (feed: string) => Promise<T>) => {
   if (source.kind === "local") return use(source.path);
   const download = await downloadFeed(source, downloadsDir, cleanup);
@@ -611,7 +611,8 @@ const writeFixedFeed = async (feed: string, output: string, shown: string, files
       placeDirectory(edited, output, shown);
     } else {
       const zip = path.join(work, "fixed.zip");
-      await copyFile(feed, zip);
+      // Not copyFile, which keeps the mode of a read-only feed: zip could not update that copy.
+      await pipeline(createReadStream(feed), createWriteStream(zip, { flags: "wx", mode: (await stat(feed)).mode | 0o200 }));
       // zip replaces the entries of the same name.
       if (names.length > 0) await runProcess("zip", ["-q", "-X", zip, ...names], { cwd: edited });
       await placeZip(zip, output, shown, cleanup);
