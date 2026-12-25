@@ -5,7 +5,7 @@
 // validates. The real extension is exercised by validate.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
@@ -22,7 +22,7 @@ const run = (command, args, options = {}) =>
     child.stdout.on("data", (chunk) => (stdout += chunk))
     child.stderr.on("data", (chunk) => (stderr += chunk))
     child.on("error", reject)
-    child.on("close", (code) => resolve({ code, stdout, stderr }))
+    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }))
   })
 
 // A fake DuckDB CLI, run twice per validation. The first run (kind "statements") gets the statement list
@@ -72,8 +72,10 @@ if (kind === "run" && process.env.FAKE_CREATE && script.includes("FROM gtfs_vali
 }
 // FAKE_FAIL_FOR: the listing of the statements of a directory with that name fails.
 const failing = kind === "statements" && directory && path.basename(directory) === process.env.FAKE_FAIL_FOR
-// FAKE_DUCKDB_HANG: the run of the statements goes on until killed, as a long validation would.
-if (kind === "run" && process.env.FAKE_DUCKDB_HANG) setInterval(() => {}, 1000)
+// FAKE_DUCKDB_HANG: the run of the statements goes on until killed, as a long validation would; "copy": only the one of
+// the fixed copy, which does not ask for the fixes.
+const hang = process.env.FAKE_DUCKDB_HANG
+if (kind === "run" && hang && !(hang === "copy" && script.includes("FROM gtfs_validation_fixes()"))) setInterval(() => {}, 1000)
 else {
 const read = (name) => (process.env[name] ? readFileSync(process.env[name], "utf8") : "")
 process.stdout.write(read(kind === "run" && script.includes("FROM gtfs_validation_fixes()") ? "FAKE_FIXES_STDOUT" : prefix + "_STDOUT"))
@@ -84,6 +86,37 @@ process.exitCode = failing ? 1 : Number(process.env[prefix + "_EXIT"] || 0)
 const signal = process.env[prefix + "_SIGNAL"]
 process.stderr.write(failing ? "boom\\n" : read(prefix + "_STDERR"), () => { if (signal) process.kill(process.pid, signal) })
 }
+`
+
+// Loaded into the CLI before its own modules (NODE_OPTIONS=--require). FAKE_NO_LINKS: hard links fail, as on a FAT disk.
+// FAKE_INTERRUPT (a path without links, as the CLI sees its directory): Ctrl-C as soon as the CLI has made the file or
+// directory at that path.
+const HOOK = `
+const fs = require("node:fs")
+const interruptAfter = (target) => {
+  if (String(target) !== process.env.FAKE_INTERRUPT) return
+  process.kill(process.pid, "SIGINT")
+  // An async caller goes on once the signal has been handled; a sync one cannot wait.
+  return new Promise((resolve) => setTimeout(resolve, 200))
+}
+if (process.env.FAKE_NO_LINKS) fs.promises.link = async () => { throw Object.assign(new Error("ENOTSUP: operation not supported, link"), { code: "ENOTSUP" }) }
+for (const name of ["openSync", "mkdirSync"]) {
+  const make = fs[name]
+  fs[name] = (target, ...rest) => { const made = make(target, ...rest); interruptAfter(target); return made }
+}
+for (const name of ["mkdir", "open"]) {
+  const make = fs.promises[name]
+  fs.promises[name] = async (target, ...rest) => { const made = await make(target, ...rest); await interruptAfter(target); return made }
+}
+// copyFile makes its target at once and fills it bit by bit: the Ctrl-C comes with half of it written.
+const { copyFile } = fs.promises
+fs.promises.copyFile = async (from, to, flags) => {
+  if (String(to) !== process.env.FAKE_INTERRUPT) return copyFile(from, to, flags)
+  const data = fs.readFileSync(from)
+  fs.writeFileSync(to, data.subarray(0, data.length >> 1), { flag: flags ? "wx" : "w" })
+  await interruptAfter(to)
+}
+require("node:module").syncBuiltinESMExports()
 `
 
 // Rows as DuckDB 2.0's -json mode prints them: one row per line, the brackets on the first and last.
@@ -179,7 +212,8 @@ const setup = async (t) => {
   const runs = async () => (await invocations()).filter((invocation) => invocation.kind === "run")
   // The CLI as a child process the test can signal; `exited` resolves to { code, signal }.
   const start = (...args) => {
-    const child = spawn(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, FAKE_DUCKDB_HANG: "1" }, cwd: root, stdio: "ignore" })
+    const overrides = typeof args.at(-1) === "object" ? args.pop() : {}
+    const child = spawn(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, FAKE_DUCKDB_HANG: "1", ...overrides }, cwd: root, stdio: "ignore" })
     const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })))
     return { child, exited }
   }
@@ -1720,11 +1754,82 @@ test("--fix refuses a dangling link at --output and a control character in it, b
 test("--fix keeps the copy when only its validation fails, and says where it is", async (t) => {
   const env = await setup(t)
   await writeFeed(path.join(env.root, "feed"))
+  await mkdir(path.join(env.root, "out"))
   await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
-  const result = await env.cli("validate", "feed", "--fix", "all", "--output", "kept", { FAKE_FAIL_FOR: "kept" })
+  const result = await env.cli("validate", "feed", "--fix", "all", "--output", "out/kept", { FAKE_FAIL_FOR: "kept" })
   assert.equal(result.code, 2)
-  assert.match(result.stderr, /Fixed feed: 4 edits in calendar\.txt \(1\), stops\.txt \(1\), trips\.txt \(2\)\. Wrote kept\. It could not be validated: /)
-  assert.equal((await readFeed(path.join(env.root, "kept")))["calendar.txt"], FIXED_FEED["calendar.txt"])
+  assert.match(result.stderr, /Fixed feed: 4 edits in calendar\.txt \(1\), stops\.txt \(1\), trips\.txt \(2\)\. Wrote out\/kept\. It could not be validated: /)
+  assert.equal((await readFeed(path.join(env.root, "out/kept")))["calendar.txt"], FIXED_FEED["calendar.txt"])
+})
+
+test("--fix writes a zip where hard links do not work, and Ctrl-C while it is written leaves none", async (t) => {
+  const env = await setup(t)
+  const hook = path.join(env.root, "hook.cjs")
+  await writeFile(hook, HOOK)
+  await makeZip(env.root, "feed.zip", FIX_FEED)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const hooked = { NODE_OPTIONS: `--require ${hook}`, FAKE_NO_LINKS: "1" }
+
+  const written = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed.zip", hooked)
+  assert.equal(written.code, 0, written.stderr)
+  assert.deepEqual(await readZip(env, path.join(env.root, "fixed.zip")), FIXED_FEED)
+
+  const raced = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "raced.zip", {
+    ...hooked,
+    FAKE_CREATE: JSON.stringify(["file", path.join(env.root, "raced.zip")]),
+  })
+  assert.equal(raced.code, 2)
+  assert.match(raced.stderr, /raced\.zip already exists, and --fix never overwrites a feed/)
+  assert.equal(await readFile(path.join(env.root, "raced.zip"), "utf8"), "PRECIOUS")
+
+  const stopped = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "stopped.zip", { ...hooked, FAKE_INTERRUPT: path.join(await realpath(env.root), "stopped.zip") })
+  assert.equal(stopped.signal, "SIGINT", stopped.stderr)
+  assert.ok(!(await readdir(env.root)).includes("stopped.zip"), "no part of the zip is left")
+
+  // Once it is whole it stays, also when its validation is stopped.
+  const before = (await env.runs()).length
+  const late = env.start("validate", "feed.zip", "--fix", "all", "--output", "late.zip", { ...hooked, FAKE_DUCKDB_HANG: "copy" })
+  while ((await env.runs()).length < before + 2) await new Promise((resolve) => setTimeout(resolve, 20))
+  late.child.kill("SIGINT")
+  assert.deepEqual(await late.exited, { code: null, signal: "SIGINT" })
+  assert.deepEqual(await readZip(env, path.join(env.root, "late.zip")), FIXED_FEED)
+  assert.deepEqual(await workDirectories(env), [])
+})
+
+test("--fix leaves a whole directory or none when Ctrl-C comes as it is put in place", async (t) => {
+  const env = await setup(t)
+  const hook = path.join(env.root, "hook.cjs")
+  await writeFile(hook, HOOK)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const target = path.join(await realpath(env.root), "stopped")
+  const stopped = await env.cli("validate", "feed", "--fix", "all", "--output", "stopped", { NODE_OPTIONS: `--require ${hook}`, FAKE_INTERRUPT: target })
+  assert.equal(stopped.signal, "SIGINT", stopped.stderr)
+  if ((await readdir(env.root)).includes("stopped")) assert.deepEqual(await readFeed(target), FIXED_FEED)
+  assert.deepEqual(await workDirectories(env), [])
+})
+
+test("--fix refuses an --output whose name is too long or whose directory is read-only, before it validates", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const locked = path.join(env.root, "locked")
+  await mkdir(locked)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
+  await writeFile(path.join(env.root, "file"), "")
+  const cases = [["x".repeat(300), /name too long/i], ["file/fixed", /not a directory/i]]
+  // Root can write anywhere.
+  if (process.getuid?.() !== 0) cases.push(["locked/fixed", /The directory of --output locked\/fixed cannot be written to/])
+  await chmod(locked, 0o555)
+  try {
+    for (const [output, expected] of cases) {
+      const result = await env.cli("validate", "feed", "--fix", "all", "--output", output)
+      assert.equal(result.code, 2, `${output}: ${result.stderr}`)
+      assert.match(result.stderr, expected)
+    }
+  } finally {
+    await chmod(locked, 0o755)
+  }
+  assert.deepEqual(await env.invocations(), [])
 })
 
 test("--fixes shows line breaks and tabs of a value as escapes, and quotes a value with a space at either end", async (t) => {
@@ -1767,7 +1872,9 @@ test("--fix refuses an unknown code next to all, joins a repeated --fix, and ref
   for (const [args, expected] of [
     [["feed", "--fix", "all", "--output", "a", "--output", "b"], /Give --output once/],
     [["feed", "--fix", "all", "--output=a", "--output", "b"], /Give --output once/],
+    [["feed", "--fix", "all", "--output", "a", "--output"], /Give --output once/],
     [["feed", "--fix", "", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
+    [["feed", "--fix", "", "--fix", "all", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
   ]) {
     const result = await env.cli("validate", ...args)
     assert.equal(result.code, 2, args.join(" "))

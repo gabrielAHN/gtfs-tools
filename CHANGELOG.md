@@ -12,10 +12,11 @@ Changed, Removed, Fixed and Security, and its GitHub release notes are that sect
   `--format json` and `--format csv` (file, row, column, the value now and the new one). It changes nothing.
 - `validate <feed> --fix <all|code,…> --output <file.zip|directory>` makes them in a new copy of the feed, validates
   the copy and prints each code's notices before and after. The feed itself is never changed and `--output` is never
-  overwritten, not even by a file or directory that appears there while the feed validates. If writing the copy fails,
-  no copy is left; if only its validation fails, the copy stays and the message says where. Every byte that is not
-  edited stays the same, except a column an edit adds (its name in the header and an empty field in every row), the
-  subfolders of a directory (not copied) and the zip entries it edits (compressed again, with a new time).
+  overwritten, not even by a file or directory that appears there while the feed validates. If writing the copy fails
+  or is interrupted, no part of it is left; if only its validation fails, the copy stays and the message says where.
+  Every byte that is not edited stays the same, except a column an edit adds (its name in the header and an empty field
+  in every row), the subfolders of a directory (not copied) and the zip entries it edits (compressed again, with a new
+  time).
 - Both need the gtfs extension 1.2.0 or later. With an older one they exit 2 and say so.
 
 ### Fixed

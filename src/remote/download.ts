@@ -151,21 +151,23 @@ const validateZip = async (source: RemoteFeedSource, file: string) => {
   }
 };
 
-export type SignalCleanup = { add: (file: string) => void; dispose: () => void };
+// add: a file, or a directory with all it holds. addFile: a file only, so that a directory at its path is never emptied.
+// forget: what is complete and stays.
+export type SignalCleanup = { add: (file: string) => void; addFile: (file: string) => void; forget: (file: string) => void; dispose: () => void };
 
 // Until disposed, Ctrl-C or SIGTERM kills any running DuckDB child (an s3/r2 download, the import
 // or a validation), removes the added files and directories synchronously, uninstalls the handlers
 // and re-raises the signal, so the CLI dies by it and the parent shell sees a signal death.
 export const cleanupOnSignal = (): SignalCleanup => {
-  const files = new Set<string>();
+  const files = new Map<string, { recursive: boolean }>();
   const signals = [["SIGINT", 130], ["SIGTERM", 143]] as const;
   const handlers = signals.map(([signal, status]) => {
     const handler = () => {
       try {
         killRunningChildren();
-        for (const file of files) {
+        for (const [file, { recursive }] of files) {
           try {
-            rmSync(file, { recursive: true, force: true });
+            rmSync(file, { recursive, force: true });
           } catch {}
         }
       } finally {
@@ -179,7 +181,12 @@ export const cleanupOnSignal = (): SignalCleanup => {
     return [signal, handler] as const;
   });
   const dispose = () => handlers.forEach(([signal, handler]) => process.off(signal, handler));
-  return { add: (file) => void files.add(file), dispose };
+  return {
+    add: (file) => void files.set(file, { recursive: true }),
+    addFile: (file) => void files.set(file, { recursive: false }),
+    forget: (file) => void files.delete(file),
+    dispose,
+  };
 };
 
 // Downloads a remote feed to <directory>/<random>.zip and validates it. The file is removed on

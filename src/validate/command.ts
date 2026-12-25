@@ -1,8 +1,9 @@
 import * as fsPromises from "node:fs/promises";
-import { constants } from "node:fs";
-import { copyFile, link, lstat, mkdir, mkdtemp, readdir, rename, rmdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants, createReadStream, createWriteStream, mkdirSync, mkdtempSync, openSync, renameSync, rmdirSync } from "node:fs";
+import { access, copyFile, link, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import type { Args } from "../args.js";
 import { buildDuckDbSessionSql, duckDbMemoryLimit, duckDbThreads } from "../duckdb/config.js";
 import { defaultExtensionStartup, runDuckDb, runDuckDbCommand, runProcess } from "../duckdb/runner.js";
@@ -119,11 +120,12 @@ const parseFix = ({ flags: { fix, fixes, output }, occurrences }: Args): Fix | u
     return undefined;
   }
   if (fixes !== undefined) throw new UsageError("Use --fixes to list the fixes or --fix to make them, not both.");
-  // --fix given twice joins its codes.
-  const codes = (occurrences.fix ?? []).flatMap((value) => (typeof value === "string" ? value.split(",") : [])).map((code) => code.trim()).filter(Boolean);
-  if (codes.length === 0) throw new UsageError("Use --fix all, or --fix with the codes to fix, such as --fix invalid_date,duplicate_key.");
+  // --fix given twice joins its codes. One without a value is a mistake also next to one that has codes.
+  const values = occurrences.fix ?? [];
+  const codes = values.flatMap((value) => (typeof value === "string" ? value.split(",") : [])).map((code) => code.trim()).filter(Boolean);
+  if (codes.length === 0 || values.includes(true)) throw new UsageError("Use --fix all, or --fix with the codes to fix, such as --fix invalid_date,duplicate_key.");
+  if ((occurrences.output ?? []).length > 1) throw new UsageError("Give --output once: --fix writes one fixed copy.");
   if (typeof output !== "string" || output === "") throw new UsageError("--fix writes a fixed copy and leaves the feed as it is: add --output <file.zip>, or --output <directory> for a directory.");
-  if (occurrences.output.length > 1) throw new UsageError("Give --output once: --fix writes one fixed copy.");
   const named = codes.filter((code) => code !== "all");
   return { codes: codes.includes("all") ? undefined : named, named, output };
 };
@@ -490,38 +492,51 @@ const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 // What link() says on a file system without hard links, or across devices.
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK", "EXDEV"]);
 
-// Puts the finished zip at `output` when nothing is there, whenever that is checked: link() and COPYFILE_EXCL fail with
-// EEXIST instead of replacing a file that appeared meanwhile, and a hard link shows the whole file or none.
-const placeZip = async (zip: string, output: string, shown: string) => {
+// Puts the finished zip at `output` when nothing is there, whenever that is checked: link() and the "wx" flag fail with
+// EEXIST instead of replacing a file that appeared meanwhile. A hard link shows the whole file or none.
+const placeZip = async (zip: string, output: string, shown: string, cleanup: SignalCleanup) => {
   try {
-    await link(zip, output);
+    return await link(zip, output);
   } catch (error) {
     if (errorCode(error) === "EEXIST") throw outputExists(shown);
     if (!NO_HARD_LINKS.has(errorCode(error) ?? "")) throw error;
-    try {
-      await copyFile(zip, output, constants.COPYFILE_EXCL);
-    } catch (copyError) {
-      if (errorCode(copyError) === "EEXIST") throw outputExists(shown);
-      // The copy made the file, so a part of it is ours to remove.
-      await rm(output, { force: true });
-      throw copyError;
-    }
+  }
+  const { mode } = await stat(zip);
+  let made: number;
+  try {
+    made = openSync(output, "wx", mode);
+  } catch (error) {
+    throw errorCode(error) === "EEXIST" ? outputExists(shown) : error;
+  }
+  // From here the file is ours, and a part of it is removed on an error or a signal. The open is sync, so that no signal
+  // is handled before the cleanup knows the file.
+  cleanup.addFile(output);
+  try {
+    await pipeline(createReadStream(zip), createWriteStream(output, { fd: made }));
+  } catch (error) {
+    await rm(output, { force: true });
+    throw error;
+  } finally {
+    cleanup.forget(output);
   }
 };
 
 // Puts the finished directory at `output`: mkdir claims the name (EEXIST when something is there), then rename replaces
-// our empty directory. If something was put in it meanwhile, rename fails and nothing is lost.
-const placeDirectory = async (edited: string, output: string, shown: string) => {
+// our empty directory. If something was put in it meanwhile, rename fails and nothing is lost. Both are sync, so that no
+// signal is handled between them, which would leave the empty directory.
+const placeDirectory = (edited: string, output: string, shown: string) => {
   try {
-    await mkdir(output);
+    mkdirSync(output);
   } catch (error) {
     throw errorCode(error) === "EEXIST" ? outputExists(shown) : error;
   }
   try {
-    await rename(edited, output);
+    renameSync(edited, output);
   } catch (error) {
-    // Only an empty directory is removed, and only ours is empty.
-    await rmdir(output).catch(() => undefined);
+    try {
+      // Only an empty directory is removed, and only ours is empty.
+      rmdirSync(output);
+    } catch {}
     throw errorCode(error) === "ENOTEMPTY" || errorCode(error) === "EEXIST" ? outputExists(shown) : error;
   }
 };
@@ -535,11 +550,22 @@ const fixedPath = async (source: FeedSource, output: string) => {
     throw new Error(isDirectory ? "The fixed copy of a directory is a directory: --output cannot end in .zip." : "The fixed copy of a zip is a zip: --output must end in .zip.");
   }
   // The copy is made in a work directory and put in place with an exclusive create (see writeFixedFeed): this check
-  // only refuses early. lstat, so that a dangling link counts as there.
-  const exists = (file: string) => lstat(file).then(() => true, () => false);
+  // only refuses early. lstat, so that a dangling link counts as there. Its other errors are refusals too, such as a name
+  // that is too long.
+  const exists = (file: string) =>
+    lstat(file).then(
+      () => true,
+      (error) => {
+        if (errorCode(error) === "ENOENT") return false;
+        throw error;
+      },
+    );
   if (CONTROL_CHARACTER.test(target)) throw new Error("The path of --output has a control character, such as a line break: use another --output.");
   if (await exists(target)) throw outputExists(output);
   if (!(await exists(path.dirname(target)))) throw new Error(`The directory of --output ${output} does not exist.`);
+  await access(path.dirname(target), constants.W_OK).catch(() => {
+    throw new Error(`The directory of --output ${output} cannot be written to.`);
+  });
   if (!isDirectory) {
     await runProcess("zip", ["-v"]).catch((error: NodeJS.ErrnoException) => {
       throw error.code === "ENOENT" ? new Error("--fix writes a zip with the zip command, which is not installed (such as: apt install zip).") : error;
@@ -571,7 +597,7 @@ const writeEditedFiles = async (feed: string, isDirectory: boolean, files: Map<s
 // half written and never replaced.
 const writeFixedFeed = async (feed: string, output: string, shown: string, files: Map<string, RecordEdit[]>, cleanup: SignalCleanup) => {
   const isDirectory = (await stat(feed)).isDirectory();
-  const work = await mkdtemp(path.join(path.dirname(output), ".gtfs-tools-fix-"));
+  const work = mkdtempSync(path.join(path.dirname(output), ".gtfs-tools-fix-"));
   cleanup.add(work);
   try {
     const edited = path.join(work, "edited");
@@ -582,13 +608,13 @@ const writeFixedFeed = async (feed: string, output: string, shown: string, files
         const isFile = (await stat(path.join(feed, name)).catch(() => undefined))?.isFile();
         if (isFile && !names.includes(name)) await copyFile(path.join(feed, name), path.join(edited, name));
       }
-      await placeDirectory(edited, output, shown);
+      placeDirectory(edited, output, shown);
     } else {
       const zip = path.join(work, "fixed.zip");
       await copyFile(feed, zip);
       // zip replaces the entries of the same name.
       if (names.length > 0) await runProcess("zip", ["-q", "-X", zip, ...names], { cwd: edited });
-      await placeZip(zip, output, shown);
+      await placeZip(zip, output, shown, cleanup);
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -607,7 +633,7 @@ const fixFeed = async (source: FeedSource, label: string, fix: Fix, run: Run, cl
     await writeFixedFeed(path.resolve(feed), output, fix.output, files, cleanup);
     return { before, files };
   });
-  const fixed: Fixed = { input: label, output: path.basename(output), files: [...files].map(([filename, edits]) => ({ filename, edits: edits.length })), before };
+  const fixed: Fixed = { input: label, output: path.basename(output), path: fix.output, files: [...files].map(([filename, edits]) => ({ filename, edits: edits.length })), before };
   try {
     return { fixed, after: await validateLocal(output, run, cleanup) };
   } catch (error) {

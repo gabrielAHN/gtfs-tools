@@ -188,8 +188,9 @@ const commandHelp: Record<string, string> = {
 
   A notice has a fix only when the data leaves one answer: a date written
   2026-01-05, an id in another case, a row that repeats an earlier one. The rest
-  need you. Capitals hide how a name is spelled, so the fix of a name in capitals
-  is its likeliest spelling: read those edits before you use the copy.
+  need you. Two fixes are the likeliest answer, so read them before you use the
+  copy: a name in capitals gets the spelling its words usually have, and a color
+  with digits missing gets zeros in front.
 
   Exit codes:
     0  No ERROR notice (warnings and infos only, or no notices)

@@ -164,13 +164,14 @@ export const renderFixesTable = (result: ValidationResult, label: string, date: 
   return `${lines.join("\n")}\n`;
 };
 
-// What --fix did: the feed it read, the copy it wrote and the edits of each file.
-export type Fixed = { input: string; output: string; files: { filename: string; edits: number }[]; before: ValidationResult };
+// What --fix did: the feed it read, the copy it wrote (its name, and its path as given to --output) and the edits of each
+// file.
+export type Fixed = { input: string; output: string; path: string; files: { filename: string; edits: number }[]; before: ValidationResult };
 
-export const fixedLine = ({ input, output, files }: Fixed) => {
+export const fixedLine = ({ input, path, files }: Fixed) => {
   const edits = files.reduce((sum, file) => sum + file.edits, 0);
   const made = edits === 0 ? "no edits to make" : `${plural(edits, "edit")} in ${files.map((file) => `${file.filename} (${file.edits})`).join(", ")}`;
-  return safeTerminalText(`Fixed ${input}: ${made}. Wrote ${output}.`);
+  return safeTerminalText(`Fixed ${input}: ${made}. Wrote ${path}.`);
 };
 
 // The report of the copy, with what was done under `fixes`.
