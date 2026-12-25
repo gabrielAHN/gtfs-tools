@@ -14,7 +14,8 @@ export type NoticeRow = {
   notice: string;
 };
 
-export type ValidationResult = { summary: SummaryRow[]; notices: NoticeRow[] };
+// `fixes` holds the rows of the query of gtfs_validation_fixes() a run asked for, if any (see fixes.ts).
+export type ValidationResult = { summary: SummaryRow[]; notices: NoticeRow[]; fixes: Record<string, unknown>[] };
 
 // The files the validated rules cover: the ones the gtfs extension imports.
 export const VALIDATED_FILES = [
@@ -28,13 +29,13 @@ export const VALIDATED_FILES = [
   "calendar_dates.txt",
 ] as const;
 
-const unexpected = (detail: string, source = "gtfs_validate") => new Error(`Unexpected DuckDB output from ${source}: ${detail}`);
+export const unexpected = (detail: string, source = "gtfs_validate") => new Error(`Unexpected DuckDB output from ${source}: ${detail}`);
 
 // The JSON arrays DuckDB's -json mode printed, one per statement, skipping any other line (DuckDB 2.0
 // can print WARNING lines on stdout). Each array starts on a line of its own and DuckDB prints one row
 // per line, so an array can only end on a line ending with "]": parsing is tried only there, which
 // keeps it linear in the number of rows.
-const jsonArrays = (stdout: string) => {
+export const jsonArrays = (stdout: string) => {
   const arrays: unknown[][] = [];
   let pending: string[] = [];
   for (const line of stdout.split(/\r?\n/)) {
@@ -51,7 +52,7 @@ const jsonArrays = (stdout: string) => {
   return arrays;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const toSummaryRow = (row: Record<string, unknown>): SummaryRow => {
@@ -78,15 +79,16 @@ const toNoticeRow = (row: Record<string, unknown>): NoticeRow => {
   };
 };
 
-// The summary (PRAGMA gtfs_validate) and the notices (gtfs_validation_notices) from DuckDB's -json
-// output. Each result is recognised by its columns, so an empty result printed as [] or not at all
-// reads the same.
+// The summary (PRAGMA gtfs_validate), the notices (gtfs_validation_notices) and the fixes
+// (gtfs_validation_fixes) from DuckDB's -json output. Each result is recognised by its columns, so an empty
+// result printed as [] or not at all reads the same.
 export const parseValidationOutput = (stdout: string): ValidationResult => {
-  const result: ValidationResult = { summary: [], notices: [] };
+  const result: ValidationResult = { summary: [], notices: [], fixes: [] };
   for (const rows of jsonArrays(stdout)) {
     for (const row of rows) {
       if (!isRecord(row)) throw unexpected("a row that is not an object");
       if ("total_notices" in row) result.summary.push(toSummaryRow(row));
+      else if ("action" in row || "edits" in row) result.fixes.push(row);
       else if ("notice" in row) result.notices.push(toNoticeRow(row));
       else throw unexpected(`a row with columns ${Object.keys(row).join(", ")}`);
     }
@@ -97,11 +99,13 @@ export const parseValidationOutput = (stdout: string): ValidationResult => {
 // One row of gtfs_validate_sql: a statement PRAGMA gtfs_validate would run, and its place in the run.
 export type Statement = { step: number; sql: string };
 
-// The statements gtfs_validate_sql returned (DuckDB's -json output), in step order.
+// The statements gtfs_validate_sql returned (DuckDB's -json output), in step order. The codes with a fix can
+// be listed in the same run (parseFixableCodes).
 export const parseStatements = (stdout: string): Statement[] => {
   const statements: Statement[] = [];
   for (const rows of jsonArrays(stdout)) {
     for (const row of rows) {
+      if (isRecord(row) && "fixable_code" in row) continue;
       const step = isRecord(row) ? Number(row.step) : NaN;
       if (!isRecord(row) || typeof row.sql !== "string" || !Number.isFinite(step)) {
         throw unexpected("a row without step and sql", "gtfs_validate_sql");
@@ -149,29 +153,29 @@ export const parseRules = (stdout: string): Rule[] => {
 export const sortRules = (rules: Rule[]) =>
   [...rules].sort((a, b) => RULE_SEVERITY_RANK[a.severity] - RULE_SEVERITY_RANK[b.severity] || compareText(a.code, b.code));
 
+// A terminal table: a header, a rule under it and the rows, with columns as wide as their widest value.
+export const tableLines = (header: string[], rows: string[][]) => {
+  const widths = header.map((title, index) => rows.reduce((width, row) => Math.max(width, row[index].length), title.length));
+  const render = (values: string[]) => values.map((value, index) => value.padEnd(widths[index])).join("  ").trimEnd();
+  return [render(header), widths.map((width) => "─".repeat(width)).join("  "), ...rows.map(render)];
+};
+
 // The terminal list of rules: severity, code and summary. Every value comes from DuckDB, so it goes
 // through safeTerminalText.
 export const renderRulesTable = (rules: Rule[]) => {
-  const header = ["severity", "code", "summary"];
   const rows = rules.map((rule) => [rule.severity, safeTerminalText(rule.code), safeTerminalText(rule.summary)]);
-  const widths = header.map((title, index) => Math.max(title.length, ...rows.map((row) => row[index].length)));
-  const render = (values: string[]) => values.map((value, index) => value.padEnd(widths[index])).join("  ").trimEnd();
   return [
     `${rules.length} notice codes gtfs-tools validate can report (fields: --rules --format json or csv)`,
     "",
-    render(header),
-    widths.map((width) => "─".repeat(width)).join("  "),
-    ...rows.map(render),
+    ...tableLines(["severity", "code", "summary"], rows),
   ].join("\n") + "\n";
 };
 
 export const renderRulesCsv = (rules: Rule[]) =>
-  [
-    "code,severity,fields,summary",
-    ...rules.map((rule) => [rule.code, rule.severity, rule.fields.join(" "), rule.summary].map(csvField).join(",")),
-  ]
-    .map((line) => `${line}\r\n`)
-    .join("");
+  csvLines([
+    ["code", "severity", "fields", "summary"],
+    ...rules.map((rule) => [rule.code, rule.severity, rule.fields.join(" "), rule.summary]),
+  ]);
 
 export type Counts = { errors: number; warnings: number; infos: number };
 
@@ -181,7 +185,7 @@ export const countNotices = (summary: SummaryRow[]): Counts => {
   return { errors: total("ERROR"), warnings: total("WARNING"), infos: total("INFO") };
 };
 
-const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+export const plural = (count: number, word: string, words = `${word}s`) => `${count} ${count === 1 ? word : words}`;
 
 export const countsLine = ({ errors, warnings, infos }: Counts) =>
   `${plural(errors, "error")}, ${plural(warnings, "warning")}, ${plural(infos, "info")}`;
@@ -206,9 +210,13 @@ const orderedNotices = (result: ValidationResult) => {
   );
 };
 
-const parseNotice = (notice: NoticeRow) => {
+// As the validator does, the extension writes a number too large to read (1e999) as Infinity, which is not JSON: it
+// becomes text. The first alternative steps over strings, where the word is only text.
+const NOT_FINITE = /"(?:[^"\\]|\\.)*"|-?Infinity|NaN/g;
+
+export const parseNotice = (notice: Pick<NoticeRow, "code" | "notice">) => {
   try {
-    return JSON.parse(notice.notice) as unknown;
+    return JSON.parse(notice.notice.replace(NOT_FINITE, (text) => (text.startsWith('"') ? text : `"${text}"`))) as unknown;
   } catch {
     throw unexpected(`a ${notice.code} notice that is not JSON`);
   }
@@ -245,15 +253,13 @@ const csvField = (value: string | number | null) => {
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 };
 
+export const csvLines = (rows: (string | number | null)[][]) => rows.map((row) => `${row.map(csvField).join(",")}\r\n`).join("");
+
 export const renderCsv = (result: ValidationResult) =>
-  [
-    "code,severity,filename,csv_row_number,notice",
-    ...orderedNotices(result).map((notice) =>
-      [notice.code, notice.severity, notice.filename, notice.csvRowNumber, notice.notice].map(csvField).join(","),
-    ),
-  ]
-    .map((line) => `${line}\r\n`)
-    .join("");
+  csvLines([
+    ["code", "severity", "filename", "csv_row_number", "notice"],
+    ...orderedNotices(result).map((notice) => [notice.code, notice.severity, notice.filename, notice.csvRowNumber, notice.notice]),
+  ]);
 
 // The terminal report. Codes and the source label may come from the feed or a server, so every value
 // goes through safeTerminalText.
@@ -262,11 +268,8 @@ export const renderTable = (result: ValidationResult, label: string, date: strin
   if (result.summary.length === 0) {
     lines.push(`No notices: the feed passed the validated rules for ${VALIDATED_FILES.slice(0, -1).join(", ")} and ${VALIDATED_FILES.at(-1)}.`);
   } else {
-    const header = ["severity", "code", "notices"];
     const rows = result.summary.map((row) => [row.severity, safeTerminalText(row.code), String(row.totalNotices)]);
-    const widths = header.map((title, index) => Math.max(title.length, ...rows.map((row) => row[index].length)));
-    const render = (values: string[]) => values.map((value, index) => value.padEnd(widths[index])).join("  ").trimEnd();
-    lines.push(render(header), widths.map((width) => "─".repeat(width)).join("  "), ...rows.map(render));
+    lines.push(...tableLines(["severity", "code", "notices"], rows));
   }
   lines.push("", countsLine(countNotices(result.summary)));
   return lines.join("\n") + "\n";

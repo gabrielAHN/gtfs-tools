@@ -1,11 +1,11 @@
 // `gtfs-tools validate` with a fake DuckDB: usage, --date, sources (zip, directory, remote), the statements
 // it gets from gtfs_validate_sql and runs one by one from a script, the private work directory DuckDB
 // spills into, the three output formats, exit codes, cleanup of the private temporary directories and the
-// guidance for an extension without gtfs_validate_sql or out of memory. The real extension is exercised by
-// validate.integration.test.mjs.
+// guidance for an extension without gtfs_validate_sql or out of memory; --fixes, and the copy --fix writes and
+// validates. The real extension is exercised by validate.integration.test.mjs.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
@@ -22,18 +22,19 @@ const run = (command, args, options = {}) =>
     child.stdout.on("data", (chunk) => (stdout += chunk))
     child.stderr.on("data", (chunk) => (stderr += chunk))
     child.on("error", reject)
-    child.on("close", (code) => resolve({ code, stdout, stderr }))
+    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }))
   })
 
 // A fake DuckDB CLI, run twice per validation. The first run (kind "statements") gets the statement list
 // with `-c "... FROM gtfs_validate_sql('<dir>', '<date>') ..."`; it records the files of that directory
 // (read while it runs) and prints FAKE_STATEMENTS_STDOUT / FAKE_STATEMENTS_STDERR, exiting
 // FAKE_STATEMENTS_EXIT. The second (kind "run") gets a script file with `-f`; it records the script and
-// prints FAKE_DUCKDB_STDOUT / FAKE_DUCKDB_STDERR, exiting FAKE_DUCKDB_EXIT. Each run appends one JSON line
+// prints FAKE_DUCKDB_STDOUT / FAKE_DUCKDB_STDERR, exiting FAKE_DUCKDB_EXIT; when the script asks for the
+// fixes, it prints FAKE_FIXES_STDOUT instead. Each run appends one JSON line
 // to FAKE_DUCKDB_LOG with its argv, stdin, its temp_directory setting and the mode of that setting's parent
 // (the private work directory) while it runs.
 const FAKE_DUCKDB = `#!/usr/bin/env node
-import { appendFileSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import path from "node:path"
 const argv = process.argv.slice(2)
 let stdin = ""
@@ -62,18 +63,72 @@ let workMode
 if (tempDirectory) { try { workMode = statSync(path.dirname(tempDirectory)).mode & 0o777 } catch {} }
 appendFileSync(process.env.FAKE_DUCKDB_LOG, JSON.stringify({ kind, argv, stdin, sql, script, scriptPath, directory, date, files, mode, tempDirectory, workMode, pid: process.pid }) + "\\n")
 const prefix = kind === "statements" ? "FAKE_STATEMENTS" : "FAKE_DUCKDB"
-// FAKE_DUCKDB_HANG: the run of the statements goes on until killed, as a long validation would.
-if (kind === "run" && process.env.FAKE_DUCKDB_HANG) setInterval(() => {}, 1000)
+// FAKE_CREATE ([what, path]): the run that asks for the fixes creates something at that path first, as another process
+// could while the feed validates. what: file, dir or dirfile (a directory with a file in it).
+if (kind === "run" && process.env.FAKE_CREATE && script.includes("FROM gtfs_validation_fixes()")) {
+  const [what, target] = JSON.parse(process.env.FAKE_CREATE)
+  if (what === "file") writeFileSync(target, "PRECIOUS")
+  else { mkdirSync(target); if (what === "dirfile") writeFileSync(target + "/PRECIOUS", "x") }
+}
+// FAKE_FAIL_FOR: the listing of the statements of a directory with that name fails.
+const failing = kind === "statements" && directory && path.basename(directory) === process.env.FAKE_FAIL_FOR
+// FAKE_DUCKDB_HANG: the run of the statements goes on until killed, as a long validation would; "copy": only the one of
+// the fixed copy, which does not ask for the fixes.
+const hang = process.env.FAKE_DUCKDB_HANG
+if (kind === "run" && hang && !(hang === "copy" && script.includes("FROM gtfs_validation_fixes()"))) setInterval(() => {}, 1000)
 else {
 const read = (name) => (process.env[name] ? readFileSync(process.env[name], "utf8") : "")
-process.stdout.write(read(prefix + "_STDOUT"))
+process.stdout.write(read(kind === "run" && script.includes("FROM gtfs_validation_fixes()") ? "FAKE_FIXES_STDOUT" : prefix + "_STDOUT"))
 // Not process.exit(): it can cut a large write to a pipe short.
-process.exitCode = Number(process.env[prefix + "_EXIT"] || 0)
+process.exitCode = failing ? 1 : Number(process.env[prefix + "_EXIT"] || 0)
 // FAKE_DUCKDB_SIGNAL / FAKE_STATEMENTS_SIGNAL: the run of the statements / the listing dies by this signal,
 // as when the system stops it, once its stderr is written.
 const signal = process.env[prefix + "_SIGNAL"]
-process.stderr.write(read(prefix + "_STDERR"), () => { if (signal) process.kill(process.pid, signal) })
+process.stderr.write(failing ? "boom\\n" : read(prefix + "_STDERR"), () => { if (signal) process.kill(process.pid, signal) })
 }
+`
+
+// Loaded into the CLI before its own modules (NODE_OPTIONS=--require). FAKE_NO_LINKS: hard links fail, as on a FAT disk.
+// FAKE_DISK_FULL (such a path too): the disk is full once a part of the file at that path is written.
+// FAKE_INTERRUPT (a path without links, as the CLI sees its directory): Ctrl-C, or the signal FAKE_SIGNAL, as soon as
+// the CLI has made the file or directory at that path.
+const HOOK = `
+const fs = require("node:fs")
+const interruptAfter = (target) => {
+  if (String(target) !== process.env.FAKE_INTERRUPT) return
+  process.kill(process.pid, process.env.FAKE_SIGNAL ?? "SIGINT")
+  // An async caller goes on once the signal has been handled; a sync one cannot wait.
+  return new Promise((resolve) => setTimeout(resolve, 200))
+}
+if (process.env.FAKE_NO_LINKS) fs.promises.link = async () => { throw Object.assign(new Error("ENOTSUP: operation not supported, link"), { code: "ENOTSUP" }) }
+for (const name of ["openSync", "mkdirSync"]) {
+  const make = fs[name]
+  fs[name] = (target, ...rest) => { const made = make(target, ...rest); interruptAfter(target); return made }
+}
+for (const name of ["mkdir", "open"]) {
+  const make = fs.promises[name]
+  fs.promises[name] = async (target, ...rest) => { const made = await make(target, ...rest); await interruptAfter(target); return made }
+}
+const { createWriteStream } = fs
+fs.createWriteStream = (target, ...rest) => {
+  const stream = createWriteStream(target, ...rest)
+  if (String(target) === process.env.FAKE_DISK_FULL) {
+    stream._write = (chunk, _encoding, done) => {
+      fs.writeSync(stream.fd, chunk.subarray(0, chunk.length >> 1))
+      done(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }))
+    }
+  }
+  return stream
+}
+// copyFile makes its target at once and fills it bit by bit: the Ctrl-C comes with half of it written.
+const { copyFile } = fs.promises
+fs.promises.copyFile = async (from, to, flags) => {
+  if (String(to) !== process.env.FAKE_INTERRUPT) return copyFile(from, to, flags)
+  const data = fs.readFileSync(from)
+  fs.writeFileSync(to, data.subarray(0, data.length >> 1), { flag: flags ? "wx" : "w" })
+  await interruptAfter(to)
+}
+require("node:module").syncBuiltinESMExports()
 `
 
 // Rows as DuckDB 2.0's -json mode prints them: one row per line, the brackets on the first and last.
@@ -139,14 +194,18 @@ const setup = async (t) => {
     const overrides = typeof args.at(-1) === "object" ? args.pop() : {}
     return run(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, ...overrides }, cwd: root })
   }
-  // What the fake DuckDB prints. The statements query answers `statements`; the run of the statements
-  // prints the summary array, then the notices array (as `-json` does).
-  const respond = async ({ summary = [], notices = [], stdout, stderr = "", exit = 0, signal = "", statementsSignal = "", statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
+  // What the fake DuckDB prints. The statements query answers `statements`, after the `fixable` codes if given; the
+  // run of the statements prints the summary array, then the notices array (as `-json` does). A run that asks for
+  // the fixes prints `before`: its summary, then its fixes.
+  const respond = async ({ summary = [], notices = [], fixable, before, stdout, stderr = "", exit = 0, signal = "", statementsSignal = "", statements = STATEMENTS, statementsStderr = "", statementsExit = 0 } = {}) => {
     env.FAKE_DUCKDB_SIGNAL = signal
     env.FAKE_STATEMENTS_SIGNAL = statementsSignal
     await writeFile(stdoutFile, stdout ?? `${JSON.stringify(summary)}\n${JSON.stringify(notices)}\n`)
     await writeFile(stderrFile, stderr)
-    await writeFile(statementsStdoutFile, statementsExit ? "" : duckDbJson(statements))
+    const codes = fixable ? duckDbJson(fixable.map((code) => ({ fixable_code: code }))) : ""
+    await writeFile(statementsStdoutFile, statementsExit ? "" : codes + duckDbJson(statements))
+    env.FAKE_FIXES_STDOUT = path.join(root, "fixes-stdout.txt")
+    await writeFile(env.FAKE_FIXES_STDOUT, before ? `${JSON.stringify(before.summary)}\n${JSON.stringify(before.fixes)}\n` : "")
     await writeFile(statementsStderrFile, statementsStderr)
     env.FAKE_DUCKDB_STDOUT = stdoutFile
     env.FAKE_DUCKDB_STDERR = stderrFile
@@ -165,7 +224,8 @@ const setup = async (t) => {
   const runs = async () => (await invocations()).filter((invocation) => invocation.kind === "run")
   // The CLI as a child process the test can signal; `exited` resolves to { code, signal }.
   const start = (...args) => {
-    const child = spawn(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, FAKE_DUCKDB_HANG: "1" }, cwd: root, stdio: "ignore" })
+    const overrides = typeof args.at(-1) === "object" ? args.pop() : {}
+    const child = spawn(process.execPath, [path.join(packageRoot, "dist", "index.js"), ...args], { env: { ...env, FAKE_DUCKDB_HANG: "1", ...overrides }, cwd: root, stdio: "ignore" })
     const exited = new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })))
     return { child, exited }
   }
@@ -782,7 +842,7 @@ test("notices that tie on code, file and row are ordered by their JSON text", as
   assert.deepEqual(report.notices[0].sampleNotices.map((n) => n.csvRowNumber1), [1320, 1321, 507])
 })
 
-for (const signal of ["SIGINT", "SIGTERM"]) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   test(`${signal} during validation kills DuckDB, removes the temporary directory and ends the CLI by the signal`, async (t) => {
     const env = await setup(t)
     const zipPath = await makeZip(env.root, "feed.zip", { "stops.txt": "stop_id\nS1\n" })
@@ -1312,14 +1372,14 @@ test("validate --rules strips terminal control characters from the table and kee
   assert.match(table.stdout, /invalid_input_files_in_subfolder +From the extension\.\n/)
 })
 
-test("validate --rules takes no feed and no --date, and exits 2 without running DuckDB", async (t) => {
+test("validate --rules takes no feed and no other flag, and exits 2 without running DuckDB", async (t) => {
   const env = await setup(t)
   await env.respond({ stdout: duckDbJson(RULES) })
   for (const args of [["--rules", "feed.zip"], ["feed.zip", "--rules"], ["--rules", "--date", "2026-03-01"], ["--rules", "--format", "xml"]]) {
     const result = await env.cli("validate", ...args)
     assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`)
     assert.equal(result.stdout, "")
-    assert.match(result.stderr, args.includes("xml") ? /Use --format table, --format json or --format csv\./ : /validate --rules lists the notice codes and takes no feed and no --date\. Usage: gtfs-tools validate --rules \[--format table\|json\|csv\]/)
+    assert.match(result.stderr, args.includes("xml") ? /Use --format table, --format json or --format csv\./ : /validate --rules lists the notice codes and takes no feed and no flag but --format\. Usage: gtfs-tools validate --rules \[--format table\|json\|csv\]/)
   }
   assert.deepEqual(await env.invocations(), [])
 })
@@ -1339,4 +1399,553 @@ test("validate --rules with an extension without gtfs_validation_rules exits 2 w
   assert.equal(unexpected.code, 2, unexpected.stderr)
   assert.equal(unexpected.stdout, "")
   assert.match(unexpected.stderr, /Unexpected DuckDB output from gtfs_validation_rules: a row without code, severity, fields, field_types and summary/)
+})
+
+// ---------------------------------------------------------------- --fixes and --fix
+
+const FIXABLE = ["duplicate_key", "invalid_date", "missing_recommended_field"]
+const FIX_FEED = {
+  "stops.txt": '\ufeffstop_id,stop_name,stop_lat,stop_lon\r\nS1,"One, North",40.0,-73.0\r\nS2,Two,40.1,-73.1\r\nS2,Two,40.1,-73.1\r\n',
+  "calendar.txt": "service_id,monday,start_date,end_date\nWK,1,2026-01-05,20261231\n",
+  "trips.txt": "route_id,service_id,trip_id\nR1,WK,T1\nR1,WK,T2",
+  // Not one of the files the rules cover: the copy keeps it as it is.
+  "agency.txt": "agency_id,agency_name\n1,Caf\u00e9\n",
+}
+const FIXED_FEED = {
+  ...FIX_FEED,
+  "stops.txt": FIX_FEED["stops.txt"].replace("S2,Two,40.1,-73.1\r\n", ""),
+  "calendar.txt": FIX_FEED["calendar.txt"].replace("2026-01-05", "20260105"),
+  "trips.txt": 'route_id,service_id,trip_id,trip_headsign\nR1,WK,T1,"Two, South"\nR1,WK,T2,',
+}
+const FIX_SUMMARY = [
+  { severity: "ERROR", code: "duplicate_key", total_notices: 1 },
+  { severity: "ERROR", code: "invalid_date", total_notices: 2 },
+  { severity: "WARNING", code: "missing_recommended_field", total_notices: 2 },
+  { severity: "INFO", code: "unknown_column", total_notices: 1 },
+]
+// As the CLI's query for --fix returns them: by file and row, then in the order they apply.
+const PLAN = [
+  { filename: "calendar.txt", csv_row_number: 2, action: "update", field: "start_date", new_value: "20260105" },
+  { filename: "stops.txt", csv_row_number: 4, action: "delete", field: null, new_value: null },
+  { filename: "trips.txt", csv_row_number: 2, action: "update", field: "trip_headsign", new_value: "TWO, SOUTH" },
+  { filename: "trips.txt", csv_row_number: 2, action: "update", field: "trip_headsign", new_value: "Two, South" },
+]
+const LEFT = [
+  { severity: "ERROR", code: "invalid_date", total_notices: 1 },
+  { severity: "WARNING", code: "missing_recommended_field", total_notices: 1 },
+  { severity: "INFO", code: "unknown_column", total_notices: 1 },
+]
+const LEFT_NOTICES = [notice("invalid_date", "ERROR", "calendar.txt", 3, { fieldName: "end_date", fieldValue: "31/12/2026" })]
+
+const writeFeed = async (directory, files = FIX_FEED) => {
+  await mkdir(directory, { recursive: true })
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(directory, name), content)
+}
+const readFeed = async (directory) => Object.fromEntries(await Promise.all((await readdir(directory)).map(async (name) => [name, await readFile(path.join(directory, name), "utf8")])))
+const readZip = async (env, zipPath) => {
+  const directory = await mkdtemp(path.join(env.root, "unzipped-"))
+  const unzipped = await run("unzip", ["-q", zipPath, "-d", directory])
+  assert.equal(unzipped.code, 0, unzipped.stderr)
+  return readFeed(directory)
+}
+const workDirectories = async (env) => (await readdir(env.root)).filter((name) => name.startsWith(".gtfs-tools-fix-"))
+
+test("a value too large for a number is text in the JSON report, and stays as the validator writes it in the CSV", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  // DuckDB prints the notice, a JSON column, as text: it holds Infinity as the extension writes it.
+  const row = notice("number_out_of_range", "ERROR", "stops.txt", 2, { fieldName: 'Infinity "NaN" \\', fieldValue: 0, others: [0, 1] })
+  row.notice = row.notice.replace(":0,", ":Infinity,").replace("[0,1]", "[-Infinity,NaN]")
+  assert.ok(row.notice.includes('"fieldValue":Infinity,"others":[-Infinity,NaN]'), row.notice)
+  await env.respond({ summary: [{ severity: "ERROR", code: "number_out_of_range", total_notices: 1 }], notices: [row] })
+  const json = await env.cli("validate", "feed", "--format", "json")
+  assert.equal(json.code, 1, json.stderr)
+  const [sample] = JSON.parse(json.stdout).notices[0].sampleNotices
+  assert.equal(sample.fieldName, 'Infinity "NaN" \\')
+  assert.equal(sample.fieldValue, "Infinity")
+  assert.deepEqual(sample.others, ["-Infinity", "NaN"])
+  const csv = await env.cli("validate", "feed", "--format", "csv")
+  assert.ok(csv.stdout.includes('""fieldValue"":Infinity'), csv.stdout)
+})
+
+test("--fixes lists what can be fixed by rule, with the first edit of each, and changes nothing", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const example = (row) => JSON.stringify({ filename: "stops.txt", csv_row_number: 4, action: "update", field: "stop_name", old_value: null, new_value: null, ...row })
+  await env.respond({
+    fixable: FIXABLE,
+    before: {
+      summary: FIX_SUMMARY,
+      fixes: [
+        { code: "invalid_date", severity: "ERROR", edits: 1, notices: 1, example: example({ filename: "calendar.txt", csv_row_number: 2, field: "start_date", old_value: "2026-01-05", new_value: "20260105" }) },
+        { code: "missing_recommended_field", severity: "WARNING", edits: 3, notices: 2, example: example({ new_value: `${"long ".repeat(12)}\u001b[31m` }) },
+        { code: "duplicate_key", severity: "ERROR", edits: 1, notices: 1, example: example({ action: "delete", field: null }) },
+      ],
+    },
+  })
+  // The feed can come before or after the flag.
+  for (const args of [["feed", "--fixes"], ["--fixes", "feed"]]) {
+    const result = await env.cli("validate", ...args, "--date", "2026-03-01")
+    assert.equal(result.code, 1, result.stderr)
+    assert.equal(result.stderr, "")
+    const lines = result.stdout.split("\n")
+    assert.equal(lines[0], "Fixes for feed, validated for 2026-03-01 with the gtfs DuckDB extension")
+    assert.match(lines[2], /^severity +code +notices fixed +edits +first edit$/)
+    assert.match(lines[4], /^ERROR +invalid_date +1 of 2 +1 +calendar\.txt line 2, start_date: 2026-01-05 → 20260105$/)
+    assert.match(lines[5], /^WARNING +missing_recommended_field +2 of 2 +3 +stops\.txt line 4, stop_name: \(empty\) → long long [a-z ]+…$/)
+    assert.match(lines[6], /^ERROR +duplicate_key +1 of 1 +1 +stops\.txt line 4: deleted$/)
+    assert.equal(lines[8], "5 edits for 4 of 5 errors and warnings. Nothing was changed.")
+    assert.ok(lines.includes("Make them in a copy and validate it: --fix all --output <directory>"), result.stdout)
+    assert.ok(!result.stdout.includes("\u001b"), "no escape sequences of the feed")
+  }
+  const [query] = await env.queries()
+  assert.match(query.sql, /SELECT code AS fixable_code FROM gtfs_validation_fixable_codes\(\)/)
+  const [ran] = await env.runs()
+  assert.match(ran.script, /SELECT \* FROM gtfs_validation_summary\(\);\n;\nSELECT code, severity, count\(\*\) AS edits[^\n]* FROM gtfs_validation_fixes\(\) GROUP BY [^\n]*;\n$/)
+  assert.deepEqual(await readFeed(path.join(env.root, "feed")), FIX_FEED)
+})
+
+test("--fixes on a feed without any says so, and a validation without --fixes never asks for them", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const summary = [{ severity: "WARNING", code: "stop_without_stop_time", total_notices: 1 }]
+  await env.respond({ fixable: FIXABLE, summary, before: { summary, fixes: [] } })
+  const none = await env.cli("validate", "feed", "--fixes")
+  assert.equal(none.code, 0, none.stderr)
+  assert.match(none.stdout, /\n\nNo fixes: the feed's own data does not answer any of its 1 error or warning\.\n$/)
+  const json = await env.cli("validate", "feed", "--fixes", "--format", "json")
+  assert.deepEqual(JSON.parse(json.stdout), [])
+
+  const plain = await env.cli("validate", "feed")
+  assert.equal(plain.code, 0, plain.stderr)
+  const asked = [...(await env.queries()), ...(await env.runs())].map(({ sql, script }) => /gtfs_validation_fix/.test(sql + script))
+  assert.deepEqual(asked, [true, true, false, true, true, false])
+})
+
+test("--fixes with --format json and csv prints every edit with its notice", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const date = { csvRowNumber: 2, fieldName: "start_date", fieldValue: "2026-01-05", filename: "calendar.txt" }
+  const key = { filename: "stops.txt", fieldValue1: "S2", newCsvRowNumber: 4, oldCsvRowNumber: 3 }
+  const fixes = [
+    { code: "invalid_date", severity: "ERROR", filename: "calendar.txt", csv_row_number: 2, action: "update", field: "start_date", old_value: "2026-01-05", new_value: "20260105", description: "Write the date as YYYYMMDD.", notice: JSON.stringify(date) },
+    { code: "duplicate_key", severity: "ERROR", filename: "stops.txt", csv_row_number: 4, action: "delete", field: null, old_value: null, new_value: null, description: "Delete the copy.", notice: JSON.stringify(key) },
+  ]
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes } })
+  const json = await env.cli("validate", "feed", "--fixes", "--format", "json")
+  assert.equal(json.code, 1, json.stderr)
+  assert.deepEqual(JSON.parse(json.stdout), [
+    { code: "invalid_date", severity: "ERROR", filename: "calendar.txt", csvRowNumber: 2, action: "update", field: "start_date", oldValue: "2026-01-05", newValue: "20260105", description: "Write the date as YYYYMMDD.", notice: date },
+    { code: "duplicate_key", severity: "ERROR", filename: "stops.txt", csvRowNumber: 4, action: "delete", field: null, oldValue: null, newValue: null, description: "Delete the copy.", notice: key },
+  ])
+  const csv = await env.cli("validate", "feed", "--fixes", "--format", "csv")
+  const quoted = (value) => `"${JSON.stringify(value).replaceAll('"', '""')}"`
+  assert.equal(
+    csv.stdout,
+    [
+      "code,severity,filename,csv_row_number,action,field,old_value,new_value,description,notice",
+      `invalid_date,ERROR,calendar.txt,2,update,start_date,2026-01-05,20260105,Write the date as YYYYMMDD.,${quoted(date)}`,
+      `duplicate_key,ERROR,stops.txt,4,delete,,,,Delete the copy.,${quoted(key)}`,
+      "",
+    ].join("\r\n"),
+  )
+})
+
+test("--fix writes a fixed copy of a directory, validates it and reports before and after", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  await writeFeed(feed)
+  await mkdir(path.join(feed, "notes"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT, notices: LEFT_NOTICES })
+  const result = await env.cli("validate", "feed", "--fix", "all", "--output", "fixed", "--date", "2026-03-01")
+  assert.equal(result.code, 1, result.stderr)
+  assert.equal(result.stderr, "")
+  assert.deepEqual(await readFeed(path.join(env.root, "fixed")), FIXED_FEED)
+  await rm(path.join(feed, "notes"), { recursive: true })
+  assert.deepEqual(await readFeed(feed), FIX_FEED, "the feed is not changed")
+  assert.deepEqual(result.stdout.split("\n"), [
+    "Fixed feed: 4 edits in calendar.txt (1), stops.txt (1), trips.txt (2). Wrote fixed.",
+    "Validated fixed for 2026-03-01 with the gtfs DuckDB extension",
+    "",
+    "severity  code                       before  after",
+    "────────  ─────────────────────────  ──────  ─────",
+    "ERROR     duplicate_key              1       0",
+    "ERROR     invalid_date               2       1",
+    "WARNING   missing_recommended_field  2       1",
+    "INFO      unknown_column             1       1",
+    "",
+    "Before: 3 errors, 2 warnings, 1 info",
+    "After:  1 error, 1 warning, 1 info",
+    "",
+  ])
+  // The feed is validated and asked for its fixes, then the copy is validated for the same date.
+  const runs = await env.runs()
+  assert.deepEqual(runs.map(({ script }) => /FROM gtfs_validation_fixes\(\) ORDER BY filename, csv_row_number, step, field, notice::VARCHAR;/.test(script)), [true, false])
+  const queries = await env.queries()
+  assert.deepEqual(queries.map(({ directory, date }) => [path.basename(directory), date]), [["feed", "2026-03-01"], ["fixed", "2026-03-01"]])
+  assert.equal(queries[1].files["calendar.txt"], FIXED_FEED["calendar.txt"])
+  assert.deepEqual(await workDirectories(env), [])
+  assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("--fix writes a fixed copy of a zip, with its other entries; the exit code is the copy's", async (t) => {
+  const env = await setup(t)
+  const feed = path.join(env.root, "feed")
+  // The entry keeps the name it has in the zip.
+  const { "calendar.txt": calendar, ...others } = FIX_FEED
+  await writeFeed(feed, { ...others, "Calendar.txt": calendar })
+  const zipped = await run("zip", ["-q", "-X", "../feed.zip", ...(await readdir(feed))], { cwd: feed })
+  assert.equal(zipped.code, 0, zipped.stderr)
+  const original = await readFile(path.join(env.root, "feed.zip"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+
+  const json = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed.zip", "--format", "json", "--date", "2026-03-01")
+  assert.equal(json.code, 0, json.stderr)
+  assert.equal(json.stderr, "Fixed feed.zip: 4 edits in calendar.txt (1), stops.txt (1), trips.txt (2). Wrote fixed.zip.\n")
+  const { "calendar.txt": fixedCalendar, ...fixedOthers } = FIXED_FEED
+  assert.deepEqual(await readZip(env, path.join(env.root, "fixed.zip")), { ...fixedOthers, "Calendar.txt": fixedCalendar })
+  assert.ok(original.equals(await readFile(path.join(env.root, "feed.zip"))), "the feed is not changed")
+  const report = JSON.parse(json.stdout)
+  assert.equal(report.summary.gtfsInput, "fixed.zip")
+  assert.deepEqual(report.summary.counts, { errors: 0, warnings: 1, infos: 1 })
+  assert.deepEqual(report.fixes, {
+    gtfsInput: "feed.zip",
+    files: [{ filename: "calendar.txt", edits: 1 }, { filename: "stops.txt", edits: 1 }, { filename: "trips.txt", edits: 2 }],
+    before: {
+      counts: { errors: 3, warnings: 2, infos: 1 },
+      notices: FIX_SUMMARY.map(({ code, severity, total_notices }) => ({ code, severity, totalNotices: total_notices })),
+    },
+  })
+
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT, notices: LEFT_NOTICES })
+  const csv = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed-2.zip", "--format", "csv")
+  assert.equal(csv.code, 1, csv.stderr)
+  assert.match(csv.stdout, /^code,severity,filename,csv_row_number,notice\r\ninvalid_date,ERROR,calendar\.txt,3,[^\r\n]*\r\n$/)
+  assert.deepEqual(await workDirectories(env), [])
+  assert.deepEqual(await readdir(env.tmp), [])
+})
+
+test("--fix with codes makes only their fixes; without any to make, the copy is the feed", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: [] }, summary: FIX_SUMMARY })
+  const result = await env.cli("validate", "feed", "--fix", "invalid_date, duplicate_key", "--output", "fixed")
+  assert.equal(result.code, 1, result.stderr)
+  assert.match(result.stdout, /^Fixed feed: no edits to make\. Wrote fixed\.\n/)
+  assert.deepEqual(await readFeed(path.join(env.root, "fixed")), FIX_FEED)
+  const [{ script }] = await env.runs()
+  assert.match(script, /FROM gtfs_validation_fixes\(\) WHERE code IN \('invalid_date', 'duplicate_key'\) ORDER BY/)
+
+  // A code without a fix is refused before the validation runs.
+  const unknown = await env.cli("validate", "feed", "--fix", "invalid_date,unknown_column", "--output", "other")
+  assert.equal(unknown.code, 2)
+  assert.equal(unknown.stdout, "")
+  assert.equal(unknown.stderr, "Validation failed: feed\nNo fix for unknown_column. The codes with a fix are duplicate_key, invalid_date, missing_recommended_field.\n")
+  assert.equal((await env.runs()).length, 2)
+  assert.ok(!(await readdir(env.root)).includes("other"))
+})
+
+test("--fix refuses an --output it cannot write before it validates, and never overwrites", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await writeFile(path.join(env.root, "feed.zip"), "PK\u0003\u0004")
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
+  const cases = [
+    [["feed", "--fix", "all", "--output", "feed"], /feed already exists, and --fix never overwrites a feed/],
+    [["feed.zip", "--fix", "all", "--output", "feed.zip"], /feed\.zip already exists/],
+    [["feed", "--fix", "all", "--output", "fixed.zip"], /The fixed copy of a directory is a directory/],
+    [["feed.zip", "--fix", "all", "--output", "fixed"], /The fixed copy of a zip is a zip/],
+    [["feed", "--fix", "all", "--output", "no/fixed"], /The directory of --output no\/fixed does not exist/],
+    [["none.zip", "--fix", "all", "--output", "fixed.zip"], /GTFS file not found/],
+  ]
+  for (const [args, expected] of cases) {
+    const result = await env.cli("validate", ...args)
+    assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`)
+    assert.match(result.stderr, expected, args.join(" "))
+    assert.equal(result.stdout, "")
+  }
+  assert.deepEqual(await env.invocations(), [])
+  assert.deepEqual(await readFeed(path.join(env.root, "feed")), FIX_FEED)
+})
+
+test("--fix leaves no copy when an edit does not fit the feed, or when it is stopped before it is written", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: [{ ...PLAN[0], csv_row_number: 9 }] } })
+  const result = await env.cli("validate", "feed", "--fix", "all", "--output", "fixed")
+  assert.equal(result.code, 2)
+  assert.match(result.stderr, /No record ends on line 9: the file changed since it was validated/)
+  const stopped = env.start("validate", "feed", "--fix", "all", "--output", "fixed")
+  while ((await env.runs()).length < 2) await new Promise((resolve) => setTimeout(resolve, 20))
+  stopped.child.kill("SIGTERM")
+  await stopped.exited
+  assert.deepEqual((await readdir(env.root)).filter((name) => name.includes("fix") && name !== "fixes-stdout.txt"), [])
+  assert.deepEqual(await readFeed(path.join(env.root, "feed")), FIX_FEED)
+})
+
+test("--fixes and --fix say which gtfs extension they need when the loaded one has no fixes", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ statementsStderr: "Catalog Error: Table Function with name gtfs_validation_fixable_codes does not exist!\n", statementsExit: 1 })
+  for (const args of [["--fixes"], ["--fix", "all", "--output", "fixed"]]) {
+    const result = await env.cli("validate", "feed", ...args)
+    assert.equal(result.code, 2)
+    assert.match(result.stderr, /has no gtfs_validation_fixable_codes function: --fixes and --fix need the gtfs extension 1\.2\.0 or later/)
+    assert.match(result.stderr, /the gtfs build from community \(GTFS_EXTENSION_REPOSITORY\) is older/)
+    assert.doesNotMatch(result.stderr, /validation needs the gtfs extension/)
+  }
+  assert.ok(!(await readdir(env.root)).includes("fixed"))
+})
+
+test("--fixes, --fix and --output that do not go together exit 2 without running DuckDB", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const cases = [
+    [["feed", "--fix", "all"], /add --output <file\.zip>, or --output <directory> for a directory/],
+    [["feed", "--fix", "all", "--output"], /add --output/],
+    [["feed", "--fix", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
+    [["feed", "--fix", ",", "--output", "fixed"], /Use --fix all/],
+    [["feed", "--fix=all", "--fix=", "--output", "fixed"], /Use --fix all/],
+    [["feed", "--output", "fixed"], /--output is where --fix writes the fixed feed/],
+    [["feed", "--fixes", "--fix", "all", "--output", "fixed"], /not both/],
+    [["feed", "--fixes", "other"], /Usage: gtfs-tools validate .*\[--fixes \| --fix <all\|code,…> --output <file\.zip\|directory>\]/],
+    [["--rules", "--fixes"], /takes no feed and no flag but --format/],
+  ]
+  for (const [args, expected] of cases) {
+    const result = await env.cli("validate", ...args)
+    assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`)
+    assert.match(result.stderr, expected, args.join(" "))
+    assert.equal(result.stdout, "", args.join(" "))
+  }
+  assert.deepEqual(await env.invocations(), [])
+  const help = (await env.cli("help", "validate")).stdout
+  for (const text of ["--fixes  ", "--fix all  ", "--fix <code,…>", "--output <path>", "--fixes and --fix need 1.2.0 or later"]) assert.ok(help.includes(text), text)
+})
+
+// ---------------------------------------------------------------- --output and the flags, after the review
+
+test("--fix never replaces an --output that appears while the feed validates: a file, an empty directory, a directory with a file", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await makeZip(env.root, "feed.zip", FIX_FEED)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT, notices: LEFT_NOTICES })
+  for (const [feed, what, output] of [["feed.zip", "file", "raced.zip"], ["feed", "dir", "raced-empty"], ["feed", "dirfile", "raced-full"]]) {
+    const target = path.join(env.root, output)
+    const result = await env.cli("validate", feed, "--fix", "all", "--output", output, { FAKE_CREATE: JSON.stringify([what, target]) })
+    assert.equal(result.code, 2, `${output}: ${result.stderr}`)
+    assert.match(result.stderr, new RegExp(`${output} already exists, and --fix never overwrites a feed`))
+    assert.equal(result.stdout, "")
+    if (what === "file") assert.equal(await readFile(target, "utf8"), "PRECIOUS")
+    else assert.deepEqual(await readdir(target), what === "dir" ? [] : ["PRECIOUS"])
+  }
+  assert.deepEqual(await workDirectories(env), [])
+  assert.deepEqual(await readFeed(path.join(env.root, "feed")), FIX_FEED)
+})
+
+test("--fix refuses a dangling link at --output and a control character in it, before it validates", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await makeZip(env.root, "feed.zip", FIX_FEED)
+  await symlink(path.join(env.root, "nowhere", "target.zip"), path.join(env.root, "dangling.zip"))
+  await symlink(path.join(env.root, "nowhere", "target"), path.join(env.root, "dangling"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
+  for (const [args, expected] of [
+    [["feed.zip", "--fix", "all", "--output", "dangling.zip"], /dangling\.zip already exists/],
+    [["feed", "--fix", "all", "--output", "dangling"], /dangling already exists/],
+    [["feed", "--fix", "all", "--output", "new\nline"], /The path of --output has a control character/],
+    [["feed.zip", "--fix", "all", "--output", "new\u001b.zip"], /The path of --output has a control character/],
+  ]) {
+    const result = await env.cli("validate", ...args)
+    assert.equal(result.code, 2, `${args.join(" ")}: ${result.stderr}`)
+    assert.match(result.stderr, expected)
+  }
+  assert.equal(await readlink(path.join(env.root, "dangling.zip")), path.join(env.root, "nowhere", "target.zip"))
+  assert.deepEqual((await readdir(env.root)).filter((name) => name.startsWith("new")), [])
+  assert.deepEqual(await env.invocations(), [])
+})
+
+test("--fix keeps the copy when only its validation fails, and says where it is", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await mkdir(path.join(env.root, "out"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
+  const result = await env.cli("validate", "feed", "--fix", "all", "--output", "out/kept", { FAKE_FAIL_FOR: "kept" })
+  assert.equal(result.code, 2)
+  assert.match(result.stderr, /Fixed feed: 4 edits in calendar\.txt \(1\), stops\.txt \(1\), trips\.txt \(2\)\. Wrote out\/kept\. It could not be validated: /)
+  assert.equal((await readFeed(path.join(env.root, "out/kept")))["calendar.txt"], FIXED_FEED["calendar.txt"])
+})
+
+test("--fix writes a zip where hard links do not work, and leaves none when the disk is full or it is stopped while it is written", async (t) => {
+  const env = await setup(t)
+  const hook = path.join(env.root, "hook.cjs")
+  await writeFile(hook, HOOK)
+  await makeZip(env.root, "feed.zip", FIX_FEED)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const hooked = { NODE_OPTIONS: `--require ${hook}`, FAKE_NO_LINKS: "1" }
+
+  const written = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed.zip", hooked)
+  assert.equal(written.code, 0, written.stderr)
+  assert.deepEqual(await readZip(env, path.join(env.root, "fixed.zip")), FIXED_FEED)
+
+  const raced = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "raced.zip", {
+    ...hooked,
+    FAKE_CREATE: JSON.stringify(["file", path.join(env.root, "raced.zip")]),
+  })
+  assert.equal(raced.code, 2)
+  assert.match(raced.stderr, /raced\.zip already exists, and --fix never overwrites a feed/)
+  assert.equal(await readFile(path.join(env.root, "raced.zip"), "utf8"), "PRECIOUS")
+
+  const full = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "full.zip", { ...hooked, FAKE_DISK_FULL: path.join(await realpath(env.root), "full.zip") })
+  assert.equal(full.code, 2)
+  assert.match(full.stderr, /ENOSPC: no space left on device/)
+  assert.ok(!(await readdir(env.root)).includes("full.zip"), "no part of the zip is left")
+
+  // Ctrl-C, kill and a closed terminal.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    const output = `stopped-${signal}.zip`
+    const stopped = await env.cli("validate", "feed.zip", "--fix", "all", "--output", output, { ...hooked, FAKE_INTERRUPT: path.join(await realpath(env.root), output), FAKE_SIGNAL: signal })
+    assert.equal(stopped.signal, signal, stopped.stderr)
+    assert.ok(!(await readdir(env.root)).includes(output), `${signal}: no part of the zip is left`)
+    assert.deepEqual(await workDirectories(env), [], signal)
+  }
+
+  // Once it is whole it stays, also when its validation is stopped.
+  const before = (await env.runs()).length
+  const late = env.start("validate", "feed.zip", "--fix", "all", "--output", "late.zip", { ...hooked, FAKE_DUCKDB_HANG: "copy" })
+  while ((await env.runs()).length < before + 2) await new Promise((resolve) => setTimeout(resolve, 20))
+  late.child.kill("SIGINT")
+  assert.deepEqual(await late.exited, { code: null, signal: "SIGINT" })
+  assert.deepEqual(await readZip(env, path.join(env.root, "late.zip")), FIXED_FEED)
+  assert.deepEqual(await workDirectories(env), [])
+})
+
+test("--fix makes a copy of a read-only zip, which stays as it is", async (t) => {
+  const env = await setup(t)
+  const feed = await makeZip(env.root, "feed.zip", FIX_FEED)
+  await chmod(feed, 0o444)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const result = await env.cli("validate", "feed.zip", "--fix", "all", "--output", "fixed.zip")
+  assert.equal(result.code, 0, result.stderr)
+  assert.deepEqual(await readZip(env, path.join(env.root, "fixed.zip")), FIXED_FEED)
+  assert.equal((await stat(path.join(env.root, "fixed.zip"))).mode & 0o200, 0o200, "the copy can be changed")
+  assert.equal((await stat(feed)).mode & 0o777, 0o444)
+  assert.deepEqual(await readZip(env, feed), FIX_FEED)
+})
+
+test("--fix leaves a whole directory or none when Ctrl-C comes as it is put in place", async (t) => {
+  const env = await setup(t)
+  const hook = path.join(env.root, "hook.cjs")
+  await writeFile(hook, HOOK)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const target = path.join(await realpath(env.root), "stopped")
+  const stopped = await env.cli("validate", "feed", "--fix", "all", "--output", "stopped", { NODE_OPTIONS: `--require ${hook}`, FAKE_INTERRUPT: target })
+  assert.equal(stopped.signal, "SIGINT", stopped.stderr)
+  if ((await readdir(env.root)).includes("stopped")) assert.deepEqual(await readFeed(target), FIXED_FEED)
+  assert.deepEqual(await workDirectories(env), [])
+})
+
+test("--fix refuses an --output whose name is too long or whose directory is read-only, before it validates", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const locked = path.join(env.root, "locked")
+  await mkdir(locked)
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN } })
+  await writeFile(path.join(env.root, "file"), "")
+  const cases = [["x".repeat(300), /name too long/i], ["file/fixed", /not a directory/i]]
+  // Root can write anywhere.
+  if (process.getuid?.() !== 0) cases.push(["locked/fixed", /The directory of --output locked\/fixed cannot be written to/])
+  await chmod(locked, 0o555)
+  try {
+    for (const [output, expected] of cases) {
+      const result = await env.cli("validate", "feed", "--fix", "all", "--output", output)
+      assert.equal(result.code, 2, `${output}: ${result.stderr}`)
+      assert.match(result.stderr, expected)
+    }
+  } finally {
+    await chmod(locked, 0o755)
+  }
+  assert.deepEqual(await env.invocations(), [])
+})
+
+test("--fixes shows line breaks and tabs of a value as escapes, and quotes a value with a space at either end", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  const example = (old_value, new_value) => JSON.stringify({ filename: "stops.txt", csv_row_number: 9, action: "update", field: "stop_name", old_value, new_value })
+  const code = (name, old_value, new_value) => ({ code: name, severity: "WARNING", edits: 1, notices: 1, example: example(old_value, new_value) })
+  await env.respond({
+    fixable: FIXABLE,
+    before: {
+      summary: FIX_SUMMARY,
+      fixes: [
+        code("new_line_in_value", "Broken\r\nStop\tX", "Broken Stop X"),
+        code("leading_or_trailing_whitespaces", "  Stop ", "Stop"),
+        code("long", `${" ".repeat(2)}${"abcd ".repeat(12)}`, "x"),
+      ],
+    },
+  })
+  const result = await env.cli("validate", "feed", "--fixes")
+  assert.equal(result.code, 1, result.stderr)
+  const lines = result.stdout.split("\n")
+  assert.match(lines[4], /^WARNING +new_line_in_value +1 of 1 +1 +stops\.txt line 9, stop_name: Broken\\r\\nStop\\tX → Broken Stop X$/)
+  assert.match(lines[5], /^WARNING +leading_or_trailing_whitespaces +1 of 1 +1 +stops\.txt line 9, stop_name: "  Stop " → Stop$/)
+  assert.match(lines[6], /: "  abcd abcd abcd abcd abcd abcd abcd ab…" → x$/)
+  assert.ok(!/[\r\t]/.test(result.stdout), "no raw tab or carriage return")
+  assert.equal(lines.filter((line) => /^(WARNING|ERROR)/.test(line)).length, 3, "every row stays on one line")
+})
+
+test("--fix refuses an unknown code next to all, joins a repeated --fix, and refuses a repeated --output and an empty --fix", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: [] }, summary: FIX_SUMMARY })
+  const unknown = await env.cli("validate", "feed", "--fix", "all,bogus", "--output", "never")
+  assert.equal(unknown.code, 2)
+  assert.match(unknown.stderr, /No fix for bogus\. The codes with a fix are/)
+  const joined = await env.cli("validate", "feed", "--fix", "invalid_date", "--fix", "duplicate_key", "--output", "joined")
+  assert.equal(joined.code, 1, joined.stderr)
+  assert.match((await env.runs()).at(0).script, /WHERE code IN \('invalid_date', 'duplicate_key'\)/)
+  const before = (await env.invocations()).length
+  for (const [args, expected] of [
+    [["feed", "--fix", "all", "--output", "a", "--output", "b"], /Give --output once/],
+    [["feed", "--fix", "all", "--output=a", "--output", "b"], /Give --output once/],
+    [["feed", "--fix", "all", "--output", "a", "--output"], /Give --output once/],
+    [["feed", "--fix", "", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
+    [["feed", "--fix", "", "--fix", "all", "--output", "fixed"], /Use --fix all, or --fix with the codes to fix/],
+  ]) {
+    const result = await env.cli("validate", ...args)
+    assert.equal(result.code, 2, args.join(" "))
+    assert.match(result.stderr, expected, args.join(" "))
+    assert.doesNotMatch(result.stderr, /^Usage:/)
+  }
+  assert.equal((await env.invocations()).length, before, "refused before DuckDB runs")
+  assert.deepEqual((await readdir(env.root)).filter((name) => ["never", "a", "b"].includes(name)), [])
+})
+
+test("--fix prints the warnings about the zip once, not once for the feed and once for its copy", async (t) => {
+  const env = await setup(t)
+  const zipPath = await writeRawZip(env.root, "feed.zip", [
+    ["stops.txt", FIX_FEED["stops.txt"]],
+    ["Stops.txt", "stop_id\nX\n"],
+    ["calendar.txt", FIX_FEED["calendar.txt"]],
+    ["trips.txt", FIX_FEED["trips.txt"]],
+    ["old/agency.txt", "agency\n"],
+  ])
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: PLAN }, summary: LEFT.slice(1), notices: [] })
+  const result = await env.cli("validate", zipPath, "--fix", "all", "--output", "fixed.zip")
+  // The folder is the validator's ERROR, so the exit code is 1.
+  assert.equal(result.code, 1, result.stderr)
+  assert.equal(result.stderr.split("Not validated, in a folder of the zip").length - 1, 1, result.stderr)
+  assert.equal(result.stderr.split("Not validated, an earlier entry has the same name").length - 1, 1, result.stderr)
+})
+
+test("the edits come ordered by file, row, step, field and notice in both queries", async (t) => {
+  const env = await setup(t)
+  await writeFeed(path.join(env.root, "feed"))
+  await env.respond({ fixable: FIXABLE, before: { summary: FIX_SUMMARY, fixes: [] } })
+  await env.cli("validate", "feed", "--fixes", "--format", "json")
+  await env.cli("validate", "feed", "--fix", "all", "--output", "ordered")
+  const scripts = (await env.runs()).map(({ script }) => script)
+  const order = " ORDER BY filename, csv_row_number, step, field, notice::VARCHAR;"
+  assert.ok(scripts[0].includes(`FROM gtfs_validation_fixes()${order}`), scripts[0])
+  assert.ok(scripts[1].includes(`FROM gtfs_validation_fixes()${order}`), scripts[1])
 })

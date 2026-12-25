@@ -3241,6 +3241,7 @@ const commandUpdate = async (args: Args) => {
     await commandInstallSkill({
       command: "install-skill",
       positionals: [],
+      occurrences: {},
       flags: {
         provider,
         force: true,

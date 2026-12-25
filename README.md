@@ -15,7 +15,7 @@ A command-line tool for GTFS transit feeds, built on DuckDB and the `gtfs`
 
 - **Import** a GTFS zip from a file, a URL or an S3/R2 bucket into a local DuckDB database.
 - **Validate** a feed with the [MobilityData GTFS validator](https://github.com/MobilityData/gtfs-validator)'s
-  rules, as a summary, JSON or CSV.
+  rules, as a summary, JSON or CSV, and **fix** what the feed's own data can answer in a copy of it.
 - **Explore** stations, stops, routes, trips, services, shapes and pathways, and compare trips.
 - **Edit** trips, stop times, calendars, stops and pathways (reroutes, skipped stops, short turns, changesets),
   then **export** the edited feed as GTFS CSV.
@@ -40,6 +40,7 @@ checks it against a pinned SHA-256 and loads it with `duckdb -unsigned`; set
 ```bash
 gtfs-tools import ./feed.zip               # or https://…, s3://…, r2://…
 gtfs-tools validate ./feed.zip             # check it against the validator's rules
+gtfs-tools validate ./feed.zip --fixes     # what can be fixed; --fix all --output fixed.zip writes a copy
 gtfs-tools stations --name "Park"          # opens the dashboard; add --data for a table
 gtfs-tools examples                        # every command, with examples
 gtfs-tools install-skill anthropic         # the agent skill (or openai, google, generic)

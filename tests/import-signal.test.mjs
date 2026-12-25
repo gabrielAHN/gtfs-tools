@@ -1,5 +1,5 @@
-// Ctrl-C or SIGTERM after a remote feed has downloaded, while DuckDB imports it: the real bundled CLI
-// kills the DuckDB child, removes downloads/<uuid>.zip and dies by the signal.
+// Ctrl-C, SIGTERM or a closed terminal (SIGHUP) after a remote feed has downloaded, while DuckDB imports
+// it: the real bundled CLI kills the DuckDB child, removes downloads/<uuid>.zip and dies by the signal.
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
@@ -37,7 +37,7 @@ const alive = (pid) => {
   }
 }
 
-test("Ctrl-C or SIGTERM during the DuckDB import of a downloaded feed removes the download and kills DuckDB", async (t) => {
+test("Ctrl-C, SIGTERM or a closed terminal during the DuckDB import of a downloaded feed removes the download and kills DuckDB", async (t) => {
   const root = path.resolve(await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-import-signal-")))
   t.after(() => rm(root, { recursive: true, force: true }))
   const packageRoot = path.join(root, "pkg")
@@ -64,7 +64,7 @@ test("Ctrl-C or SIGTERM during the DuckDB import of a downloaded feed removes th
   await writeFile(fake, HANGING_DUCKDB)
   await chmod(fake, 0o755)
 
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     const home = path.join(root, `home-${signal}`)
     const pids = path.join(root, `duckdb-${signal}.pids`)
     await mkdir(home)

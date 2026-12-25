@@ -2,6 +2,8 @@ export type Args = {
   command?: string;
   positionals: string[];
   flags: Record<string, string | boolean>;
+  // Every value of each flag in the order given: `flags` keeps only the last of a repeated one.
+  occurrences: Record<string, (string | boolean)[]>;
 };
 
 export const parseArgs = (argv: string[]): Args => {
@@ -9,15 +11,20 @@ export const parseArgs = (argv: string[]): Args => {
   const rest = command ? argv.slice(1) : argv;
   const positionals: string[] = [];
   const flags: Record<string, string | boolean> = {};
+  const occurrences: Record<string, (string | boolean)[]> = {};
+  const setFlag = (name: string, value: string | boolean) => {
+    flags[name] = value;
+    (occurrences[name] ??= []).push(value);
+  };
 
   for (let i = 0; i < rest.length; i += 1) {
     const value = rest[i];
     if (value === "-h") {
-      flags.help = true;
+      setFlag("help", true);
       continue;
     }
     if (value === "-v") {
-      flags.version = true;
+      setFlag("version", true);
       continue;
     }
 
@@ -29,20 +36,20 @@ export const parseArgs = (argv: string[]): Args => {
     const raw = value.slice(2);
     const eq = raw.indexOf("=");
     if (eq >= 0) {
-      flags[raw.slice(0, eq)] = raw.slice(eq + 1);
+      setFlag(raw.slice(0, eq), raw.slice(eq + 1));
       continue;
     }
 
     const next = rest[i + 1];
     if (next && !next.startsWith("--")) {
-      flags[raw] = next;
+      setFlag(raw, next);
       i += 1;
     } else {
-      flags[raw] = true;
+      setFlag(raw, true);
     }
   }
 
-  return { command, positionals, flags };
+  return { command, positionals, flags, occurrences };
 };
 
 export const getFlagString = (

@@ -282,7 +282,7 @@ test("a connection cut mid-download names the source and leaves no temporary fil
 // A child process downloads from a loopback server that sends part of the body and then stalls, and
 // is signalled once the partial file exists: the file is removed and the child dies by that signal
 // (re-raised after cleanup, so the parent shell sees a signal death rather than an exit status).
-test("Ctrl-C or SIGTERM during a download removes the partial file", async (t) => {
+test("Ctrl-C, SIGTERM or a closed terminal during a download removes the partial file", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-remote-signal-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const downloadModule = await bundle(directory, "../src/remote/download.ts", "download")
@@ -302,7 +302,7 @@ test("Ctrl-C or SIGTERM during a download removes the partial file", async (t) =
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
   t.after(() => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve) }))
   const url = `http://127.0.0.1:${server.address().port}/stall.zip`
-  for (const [signal, status] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     const downloads = path.join(directory, `downloads-${signal}`)
     const child = spawn(process.execPath, [script, url, downloads], { stdio: ["ignore", "pipe", "pipe"] })
     let output = ""
@@ -350,7 +350,7 @@ const alive = (pid) => {
 
 // Signalled while DuckDB is reading an s3 object (the signal goes to the CLI process only, as with
 // kill <pid>): the DuckDB child is killed, the partial file removed and the signal re-raised.
-test("Ctrl-C or SIGTERM during an s3 download kills the DuckDB child and removes the partial file", async (t) => {
+test("Ctrl-C, SIGTERM or a closed terminal during an s3 download kills the DuckDB child and removes the partial file", async (t) => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "gtfs-viz-remote-signal-s3-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const downloadModule = await bundle(directory, "../src/remote/download.ts", "download")
@@ -366,7 +366,7 @@ test("Ctrl-C or SIGTERM during an s3 download kills the DuckDB child and removes
     "await downloadFeed(parseFeedSource(url), downloads)",
     'process.stdout.write("finished\\n")',
   ].join("\n"))
-  for (const signal of ["SIGINT", "SIGTERM"]) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     const downloads = path.join(directory, `downloads-${signal}`)
     const pidFile = path.join(directory, `duckdb-${signal}.pid`)
     const child = spawn(process.execPath, [script, "s3://bucket/slow/feed.zip", downloads], {
@@ -399,7 +399,7 @@ test("Ctrl-C or SIGTERM during an s3 download kills the DuckDB child and removes
 test("the signal handlers are removed once a download finishes or fails", async (t) => {
   const env = await setup(t)
   const base = await startServer(t)
-  const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]
+  const listeners = () => ["SIGINT", "SIGTERM", "SIGHUP"].map((signal) => process.listenerCount(signal))
   const before = listeners()
   const result = await env.downloadFeed(env.parse(`${base}/feed.zip`), env.downloads)
   assert.deepEqual(listeners(), before)
