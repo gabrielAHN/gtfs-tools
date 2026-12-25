@@ -1,5 +1,6 @@
 import * as fsPromises from "node:fs/promises";
-import { access, copyFile, mkdir, mkdtemp, readdir, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, link, lstat, mkdir, mkdtemp, readdir, rename, rmdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Args } from "../args.js";
@@ -54,16 +55,18 @@ type Format = (typeof FORMATS)[number];
 
 class UsageError extends Error {}
 
-// --fix: the codes to fix (undefined: all) and where the fixed copy goes.
-type Fix = { codes: string[] | undefined; output: string };
+// --fix: the codes to fix (undefined: all), the codes named (which must all have a fix, also next to `all`) and where the
+// fixed copy goes.
+type Fix = { codes: string[] | undefined; named: string[]; output: string };
 
 // A validation of `feed`, with --fixes the list of the fixes it has and with --fix a copy with them made, or with
 // --rules the list of the notice codes validate can report.
 type Options = { rules: false; feed: string; format: Format; date: string; fixes: boolean; fix: Fix | undefined } | { rules: true; format: Format };
 
 // What a validation needs: the date, whether to fetch every notice (json and csv) or only the summary (table),
-// and what to fetch of the fixes, if anything.
-type Run = { date: string; notices: boolean; fixes?: FixQuery };
+// and what to fetch of the fixes, if anything. `told` holds the warnings already printed in this run, so that
+// validating the feed and then its copy prints each once.
+type Run = { date: string; notices: boolean; fixes?: FixQuery; told: Set<string> };
 
 // Control characters (a line break, an escape) are refused in a directory path, which reaches the SQL.
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f-\u009f]/;
@@ -98,10 +101,11 @@ const parseOptions = (args: Args): Options => {
   // `--fixes feed.zip` parses as --fixes with the value feed.zip: that is the feed.
   const { fixes } = args.flags;
   const feeds = typeof fixes === "string" ? [fixes, ...args.positionals] : args.positionals;
+  // First, so that `--fix ""` (which leaves a "" among the positionals) gets the --fix message.
+  const fix = parseFix(args);
   if (feeds.length !== 1) {
     throw new UsageError(`Usage: ${VALIDATE_USAGE} [--date YYYY-MM-DD] [--format table|json|csv] ${VALIDATE_FIX_USAGE}, or ${VALIDATE_RULES_USAGE}`);
   }
-  const fix = parseFix(args);
   const date = args.flags.date === undefined ? today() : args.flags.date;
   if (typeof date !== "string" || !isCalendarDate(date)) {
     throw new UsageError("Use --date YYYY-MM-DD with a real calendar date, such as --date 2026-06-01.");
@@ -109,16 +113,19 @@ const parseOptions = (args: Args): Options => {
   return { rules: false, feed: feeds[0], format: format as Format, date, fixes: fixes !== undefined, fix };
 };
 
-const parseFix = ({ flags: { fix, fixes, output } }: Args): Fix | undefined => {
+const parseFix = ({ flags: { fix, fixes, output }, occurrences }: Args): Fix | undefined => {
   if (fix === undefined) {
     if (output !== undefined) throw new UsageError("--output is where --fix writes the fixed feed: add --fix all, or --fix with the codes to fix.");
     return undefined;
   }
   if (fixes !== undefined) throw new UsageError("Use --fixes to list the fixes or --fix to make them, not both.");
-  const codes = typeof fix === "string" ? fix.split(",").map((code) => code.trim()).filter(Boolean) : [];
+  // --fix given twice joins its codes.
+  const codes = (occurrences.fix ?? []).flatMap((value) => (typeof value === "string" ? value.split(",") : [])).map((code) => code.trim()).filter(Boolean);
   if (codes.length === 0) throw new UsageError("Use --fix all, or --fix with the codes to fix, such as --fix invalid_date,duplicate_key.");
   if (typeof output !== "string" || output === "") throw new UsageError("--fix writes a fixed copy and leaves the feed as it is: add --output <file.zip>, or --output <directory> for a directory.");
-  return { codes: codes.includes("all") ? undefined : codes, output };
+  if (occurrences.output.length > 1) throw new UsageError("Give --output once: --fix writes one fixed copy.");
+  const named = codes.filter((code) => code !== "all");
+  return { codes: codes.includes("all") ? undefined : named, named, output };
 };
 
 // YYYY-MM-DD naming a day that exists (no 2026-02-30, no month 13, no year 0).
@@ -238,7 +245,7 @@ const runValidation = (directory: string, run: Run, cleanup: SignalCleanup) =>
       try {
         const listed = await runDuckDb(["-bail", "-json", ...args, ":memory:", "-c", `${session}\n${run.fixes ? `${FIXABLE_CODES_SQL}\n` : ""}${statementsSql(directory, run.date)}`], repository);
         const statements = parseStatements(listed.stdout);
-        if (run.fixes?.codes) requireFixable(run.fixes.codes, parseFixableCodes(listed.stdout));
+        if (run.fixes?.named) requireFixable(run.fixes.named, parseFixableCodes(listed.stdout));
         const script = path.resolve(work, "validate.sql");
         await writeFile(script, statementScript(session, statements, run), { mode: 0o600 });
         // gtfs installed and loaded in the first process, so an error here comes from a statement (every one
@@ -368,7 +375,7 @@ const extractionBudget = async (directory: string) => {
 // each file, the first entry at the root, in zip order, whose name equals it without case. A missing file
 // is left out (the validator reports missing files itself), and two entries with that exact name are
 // refused, since `unzip` would join them. Resolves to whether a GTFS file sits in a folder of the zip.
-const extractFeed = async (zipPath: string, directory: string) => {
+const extractFeed = async (zipPath: string, directory: string, told: Set<string>) => {
   const entries = await listZipEntries(zipPath);
   const root = entries.filter((entry) => !entry.includes("/"));
   const files: [string, string][] = [];
@@ -382,12 +389,16 @@ const extractFeed = async (zipPath: string, directory: string) => {
     files.push([file, entry]);
     later.push(...matches.slice(1));
   }
+  const warn = (message: string) => {
+    if (!told.has(message)) console.error(safeTerminalText(message));
+    told.add(message);
+  };
   if (later.length > 0) {
-    console.error(safeTerminalText(`Not validated, an earlier entry has the same name without case (the official validator reads the first): ${shownNames(later)}`));
+    warn(`Not validated, an earlier entry has the same name without case (the official validator reads the first): ${shownNames(later)}`);
   }
   const inFolders = entries.filter(isGtfsFileInSubfolder);
   if (inFolders.length > 0) {
-    console.error(safeTerminalText(`Not validated, in a folder of the zip (the official validator reads only its root and reports ${SUBFOLDER_CODE}): ${shownNames(inFolders)}`));
+    warn(`Not validated, in a folder of the zip (the official validator reads only its root and reports ${SUBFOLDER_CODE}): ${shownNames(inFolders)}`);
   }
   let budget = await extractionBudget(directory);
   for (const [file, entry] of files) {
@@ -428,7 +439,7 @@ const inTemporaryDirectory = async <T>(
 // validator's invalid_input_files_in_subfolder when a GTFS file sits in a folder of the zip.
 const validateZip = (zipPath: string, run: Run, cleanup: SignalCleanup) =>
   inTemporaryDirectory(cleanup, async (directory) => {
-    const inSubfolder = await extractFeed(zipPath, directory);
+    const inSubfolder = await extractFeed(zipPath, directory, run.told);
     const result = await runValidation(directory, run, cleanup);
     return inSubfolder ? withSubfolderNotice(result, run) : result;
   });
@@ -472,6 +483,49 @@ const withLocalFeed = async <T>(source: FeedSource, cleanup: SignalCleanup, use:
   }
 };
 
+const outputExists = (output: string) => new Error(`${output} already exists, and --fix never overwrites a feed: use another --output.`);
+
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
+
+// What link() says on a file system without hard links, or across devices.
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EMLINK", "EXDEV"]);
+
+// Puts the finished zip at `output` when nothing is there, whenever that is checked: link() and COPYFILE_EXCL fail with
+// EEXIST instead of replacing a file that appeared meanwhile, and a hard link shows the whole file or none.
+const placeZip = async (zip: string, output: string, shown: string) => {
+  try {
+    await link(zip, output);
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") throw outputExists(shown);
+    if (!NO_HARD_LINKS.has(errorCode(error) ?? "")) throw error;
+    try {
+      await copyFile(zip, output, constants.COPYFILE_EXCL);
+    } catch (copyError) {
+      if (errorCode(copyError) === "EEXIST") throw outputExists(shown);
+      // The copy made the file, so a part of it is ours to remove.
+      await rm(output, { force: true });
+      throw copyError;
+    }
+  }
+};
+
+// Puts the finished directory at `output`: mkdir claims the name (EEXIST when something is there), then rename replaces
+// our empty directory. If something was put in it meanwhile, rename fails and nothing is lost.
+const placeDirectory = async (edited: string, output: string, shown: string) => {
+  try {
+    await mkdir(output);
+  } catch (error) {
+    throw errorCode(error) === "EEXIST" ? outputExists(shown) : error;
+  }
+  try {
+    await rename(edited, output);
+  } catch (error) {
+    // Only an empty directory is removed, and only ours is empty.
+    await rmdir(output).catch(() => undefined);
+    throw errorCode(error) === "ENOTEMPTY" || errorCode(error) === "EEXIST" ? outputExists(shown) : error;
+  }
+};
+
 // The path --fix writes to, checked before the validation: a new zip for a zip and a new directory for a directory.
 const fixedPath = async (source: FeedSource, output: string) => {
   const isDirectory = source.kind === "local" && ((await stat(path.resolve(source.path)).catch(() => undefined))?.isDirectory() ?? false);
@@ -480,8 +534,11 @@ const fixedPath = async (source: FeedSource, output: string) => {
   if (target.toLowerCase().endsWith(".zip") === isDirectory) {
     throw new Error(isDirectory ? "The fixed copy of a directory is a directory: --output cannot end in .zip." : "The fixed copy of a zip is a zip: --output must end in .zip.");
   }
-  const exists = (file: string) => access(file).then(() => true, () => false);
-  if (await exists(target)) throw new Error(`${output} already exists, and --fix never overwrites a feed: use another --output.`);
+  // The copy is made in a work directory and put in place with an exclusive create (see writeFixedFeed): this check
+  // only refuses early. lstat, so that a dangling link counts as there.
+  const exists = (file: string) => lstat(file).then(() => true, () => false);
+  if (CONTROL_CHARACTER.test(target)) throw new Error("The path of --output has a control character, such as a line break: use another --output.");
+  if (await exists(target)) throw outputExists(output);
   if (!(await exists(path.dirname(target)))) throw new Error(`The directory of --output ${output} does not exist.`);
   if (!isDirectory) {
     await runProcess("zip", ["-v"]).catch((error: NodeJS.ErrnoException) => {
@@ -510,8 +567,9 @@ const writeEditedFiles = async (feed: string, isDirectory: boolean, files: Map<s
 
 // Writes a copy of `feed` with `files` edited to `output`. Everything else in it stays as it is: a zip keeps its other
 // entries, a directory its other files (not its folders, which are not part of the feed). The copy is made in a private
-// directory next to `output` and moved there once complete, so `output` is never half written.
-const writeFixedFeed = async (feed: string, output: string, files: Map<string, RecordEdit[]>, cleanup: SignalCleanup) => {
+// directory next to `output` and put there once complete, never over something that is there, so `output` is never
+// half written and never replaced.
+const writeFixedFeed = async (feed: string, output: string, shown: string, files: Map<string, RecordEdit[]>, cleanup: SignalCleanup) => {
   const isDirectory = (await stat(feed)).isDirectory();
   const work = await mkdtemp(path.join(path.dirname(output), ".gtfs-tools-fix-"));
   cleanup.add(work);
@@ -524,13 +582,13 @@ const writeFixedFeed = async (feed: string, output: string, files: Map<string, R
         const isFile = (await stat(path.join(feed, name)).catch(() => undefined))?.isFile();
         if (isFile && !names.includes(name)) await copyFile(path.join(feed, name), path.join(edited, name));
       }
-      await rename(edited, output);
+      await placeDirectory(edited, output, shown);
     } else {
       const zip = path.join(work, "fixed.zip");
       await copyFile(feed, zip);
       // zip replaces the entries of the same name.
       if (names.length > 0) await runProcess("zip", ["-q", "-X", zip, ...names], { cwd: edited });
-      await rename(zip, output);
+      await placeZip(zip, output, shown);
     }
   } finally {
     await rm(work, { recursive: true, force: true });
@@ -544,9 +602,9 @@ const hasErrors = (result: ValidationResult) => result.summary.some((row) => row
 const fixFeed = async (source: FeedSource, label: string, fix: Fix, run: Run, cleanup: SignalCleanup) => {
   const output = await fixedPath(source, fix.output);
   const { before, files } = await withLocalFeed(source, cleanup, async (feed) => {
-    const before = await validateLocal(feed, { date: run.date, notices: false, fixes: { rows: "plan", codes: fix.codes } }, cleanup);
+    const before = await validateLocal(feed, { ...run, notices: false, fixes: { rows: "plan", codes: fix.codes, named: fix.named } }, cleanup);
     const files = editsByFile(before);
-    await writeFixedFeed(path.resolve(feed), output, files, cleanup);
+    await writeFixedFeed(path.resolve(feed), output, fix.output, files, cleanup);
     return { before, files };
   });
   const fixed: Fixed = { input: label, output: path.basename(output), files: [...files].map(([filename, edits]) => ({ filename, edits: edits.length })), before };
@@ -593,9 +651,10 @@ export const commandValidate = async (args: Args): Promise<number> => {
   const label = source.kind === "local" ? path.basename(path.resolve(source.path)).replace(new RegExp(CONTROL_CHARACTER, "g"), "\ufffd") : source.label;
   const { format, date } = options;
   const cleanup = cleanupOnSignal();
+  const told = new Set<string>();
   try {
     if (options.fix) {
-      const { fixed, after } = await fixFeed(source, label, options.fix, { date, notices: format !== "table" }, cleanup);
+      const { fixed, after } = await fixFeed(source, label, options.fix, { date, told, notices: format !== "table" }, cleanup);
       if (format === "table") process.stdout.write(renderFixedTable(after, fixed, date));
       else {
         console.error(fixedLine(fixed));
@@ -604,8 +663,8 @@ export const commandValidate = async (args: Args): Promise<number> => {
       return hasErrors(after) ? EXIT_ERRORS : EXIT_PASSED;
     }
     const run: Run = options.fixes
-      ? { date, notices: false, fixes: { rows: format === "table" ? "summary" : "edits" } }
-      : { date, notices: format !== "table" };
+      ? { date, told, notices: false, fixes: { rows: format === "table" ? "summary" : "edits" } }
+      : { date, told, notices: format !== "table" };
     const result = await withLocalFeed(source, cleanup, (feed) => validateLocal(feed, run, cleanup));
     if (options.fixes) {
       const copy = source.kind === "local" && !source.path.toLowerCase().endsWith(".zip") ? "<directory>" : "<file.zip>";

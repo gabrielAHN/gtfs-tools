@@ -20,7 +20,8 @@ const SOURCE = "gtfs_validation_fixes";
 
 // What a run asks of the fixes: a summary by code, every edit with its notice, or only what making the edits needs,
 // of the given codes or of all.
-export type FixQuery = { rows: "summary" | "edits" | "plan"; codes?: string[] };
+// `named` are the codes the user named: all must have a fix, also when `codes` is undefined (all).
+export type FixQuery = { rows: "summary" | "edits" | "plan"; codes?: string[]; named?: string[] };
 
 // Printed before the statements that validate, so that an extension without fixes, or a code without one, is refused
 // before the validation runs.
@@ -39,9 +40,9 @@ export const fixesSql = ({ rows, codes }: FixQuery) => {
     return `SELECT code, severity, count(*) AS edits, count(DISTINCT notice::VARCHAR) AS notices, arg_min(json_object('filename', filename, 'csv_row_number', csv_row_number, 'action', action, 'field', field, 'old_value', old_value, 'new_value', new_value)::VARCHAR, {'f': filename, 'r': csv_row_number, 'c': field}) AS example FROM gtfs_validation_fixes()${where} GROUP BY code, severity, step ORDER BY step;`;
   }
   if (rows === "edits") {
-    return `SELECT code, severity, filename, csv_row_number, action, field, old_value, new_value, description, notice::VARCHAR AS notice FROM gtfs_validation_fixes()${where} ORDER BY step, filename, csv_row_number, field, notice::VARCHAR;`;
+    return `SELECT code, severity, filename, csv_row_number, action, field, old_value, new_value, description, notice::VARCHAR AS notice FROM gtfs_validation_fixes()${where} ORDER BY filename, csv_row_number, step, field, notice::VARCHAR;`;
   }
-  return `SELECT filename, csv_row_number, action, field, new_value FROM gtfs_validation_fixes()${where} ORDER BY filename, csv_row_number, step;`;
+  return `SELECT filename, csv_row_number, action, field, new_value FROM gtfs_validation_fixes()${where} ORDER BY filename, csv_row_number, step, field, notice::VARCHAR;`;
 };
 
 const text = (value: unknown) => (value === null || value === undefined ? null : String(value));
@@ -112,10 +113,13 @@ export const renderFixesCsv = (result: ValidationResult) =>
   ]);
 
 const EXAMPLE_LENGTH = 40;
+// A value as one line: a line break or tab as its escape, and in quotes when it starts or ends with a space, so that an edit
+// of only those can be seen. A long value is cut as before, inside the quotes.
 const shownValue = (value: string | null) => {
   if (!value) return "(empty)";
-  const safe = safeTerminalText(value);
-  return safe.length > EXAMPLE_LENGTH ? `${safe.slice(0, EXAMPLE_LENGTH - 1)}…` : safe;
+  const safe = safeTerminalText(value.replace(/[\n\r\t]/g, (character) => (character === "\n" ? "\\n" : character === "\r" ? "\\r" : "\\t")));
+  const cut = safe.length > EXAMPLE_LENGTH ? `${safe.slice(0, EXAMPLE_LENGTH - 1)}…` : safe;
+  return /^ | $/.test(value) ? `"${cut}"` : cut;
 };
 
 const shownExample = (json: unknown) => {

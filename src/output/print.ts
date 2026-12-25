@@ -170,7 +170,7 @@ const commandHelp: Record<string, string> = {
     --rules                 Instead of validating, list the notice codes validate
                             can report: severity, code and summary; with
                             --format json or csv also each notice's fields.
-                            Takes no feed and no other flag.
+                            Takes no feed and no flag but --format.
     --fixes                 Also work out the fixes the feed's own data gives, and
                             list them by rule with the first edit of each. With
                             --format json or csv, one entry per edit: file, row,
@@ -181,11 +181,15 @@ const commandHelp: Record<string, string> = {
     --fix <code,…>          Only the fixes of these notice codes, such as
                             --fix invalid_date,duplicate_key
     --output <path>         With --fix: the copy, a new .zip for a zip or a new
-                            directory for a directory. Never overwrites.
+                            directory for a directory. Never overwrites: a path
+                            that exists is refused, also one that appears while
+                            the feed validates. If only the validation of the
+                            copy fails, the copy stays and the message says so.
 
   A notice has a fix only when the data leaves one answer: a date written
   2026-01-05, an id in another case, a row that repeats an earlier one. The rest
-  need you. Read the edits before you use the copy, names above all.
+  need you. Capitals hide how a name is spelled, so the fix of a name in capitals
+  is its likeliest spelling: read those edits before you use the copy.
 
   Exit codes:
     0  No ERROR notice (warnings and infos only, or no notices)
